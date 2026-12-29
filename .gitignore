@@ -1,0 +1,11 @@
+build/
+*.iml
+.gradle/
+.idea/
+local.properties
+keystore/*.jks
+keystore/*.keystore
+keystore/*.json
+# APK is in dist/ and tracked via releases
+# dist/ is gitignored; use GitHub Releases for APK
+dist/
