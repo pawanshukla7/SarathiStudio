@@ -9,7 +9,7 @@ BUILD="$ROOT/build"
 DIST="$ROOT/dist"
 KS="$ROOT/keystore/sarathi-release.jks"
 KS_PASS="sarathi-studio-2026"
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$DIST"

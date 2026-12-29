@@ -6,6 +6,7 @@ import {
   ensurePermission, showNotification, registerBackgroundTasks, cancelAllBackground, syncDueAlarm,
   checkGate, safeFetch, runScheduler, publishNow, approvePost, submitPost, rejectPost,
   retryFailedPost, fetchAllFeeds, buildDigest, listOllamaModels, askOllama,
+  AI_PROVIDERS, OLLAMA_QUICK_MODELS, aiReady, aiLabel, askAI, testAI, pullOllamaModel, detectLocalServers,
   runMacro, runDueMacros, hashPin, MACRO_STEP_TYPES,
 } from './js/core.js';
 
@@ -155,6 +156,13 @@ const ui = {
   aiBusy: false,
   capBusy: false,
   modelsBusy: false,
+  detectBusy: false,
+  pullBusy: false,
+  pullStatus: '',
+  pullModel: 'llama3.2:1b',
+  apiTestBusy: false,
+  apiKeyVisible: false,
+  aiHelpOpen: false,
   rssBusy: false,
   repoBusy: false,
   pinInput: '',
@@ -801,7 +809,7 @@ function homeViewHTML() {
     '<p>' + esc(t('home.subtitle')) + '</p>' +
     '<div class="ss-pills">' +
     '<span class="ss-pill ' + (demo ? '' : 'warn') + '">' + (demo ? '🧪 ' + esc(t('home.demoOn')) : '⚠️ ' + esc(t('home.demoOff'))) + '</span>' +
-    '<span class="ss-pill">🧠 ' + esc(S.activeModel || t('home.ollamaOffline')) + '</span>' +
+    '<span class="ss-pill">🧠 ' + esc(aiLabel(S) || t('ai.notReady')) + '</span>' +
     '</div></section>';
 
   const stats =
@@ -867,7 +875,7 @@ function homeViewHTML() {
     '<dl class="ss-kv">' +
     '<dt><span class="ss-dot ' + (bat.level == null ? '' : bat.charging || bat.level > 20 ? 'ok' : 'warn') + '"></span> ' + esc(t('home.battery')) + '</dt><dd>' + esc(batteryTxt) + '</dd>' +
     '<dt><span class="ss-dot ' + (net.online ? 'ok' : 'bad') + '"></span> ' + esc(t('home.network')) + '</dt><dd>' + esc(netTxt) + '</dd>' +
-    '<dt><span class="ss-dot ' + (S.activeModel ? 'ok' : 'warn') + '"></span> ' + esc(t('home.ollama')) + '</dt><dd>' + esc(S.activeModel ? S.activeModel : t('home.ollamaOffline')) + '</dd>' +
+    '<dt><span class="ss-dot ' + (aiReady(S) ? 'ok' : 'warn') + '"></span> ' + esc(t('ai.engine')) + '</dt><dd>' + esc(aiLabel(S) || t('ai.notReady')) + '</dd>' +
     '</dl></section>';
 
   return hero + stats + nextCard + qaCard + pipeline + statusCard;
@@ -1014,7 +1022,7 @@ function studioCaptionsHTML() {
     '<button class="ss-btn" data-act="cap-offline" style="flex:1">✨ ' + esc(t('studio.genCaption')) + '</button>' +
     '<button class="ss-btn tonal" data-act="cap-ai" style="flex:1"' + (ui.capBusy ? ' disabled' : '') + '>' + (ui.capBusy ? esc(t('common.working')) : '🧠 ' + esc(t('studio.genAI'))) + '</button>' +
     '</div>' +
-    (S.activeModel ? '' : '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.offlineNoChat')) + '</p>') +
+    (aiReady(S) ? '' : '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.offlineNoChat')) + '</p>') +
     '</section>' +
     outCard
   );
@@ -1479,31 +1487,95 @@ function queueCalendarHTML() {
 // ---------------------------------------------------------------------------
 // AI tab
 // ---------------------------------------------------------------------------
-function aiViewHTML() {
-  const models = Array.isArray(S.ollamaModels) ? S.ollamaModels : [];
-  const modelOpts = models.length
-    ? models.map((m) => '<option value="' + esc(m) + '"' + (m === S.activeModel ? ' selected' : '') + '>' + esc(m) + '</option>').join('')
-    : '<option value="">' + esc(t('home.ollamaOffline')) + '</option>';
-  const conn =
+const OLLAMA_SETUP = 'pkg update && pkg install -y ollama\nollama serve';
+
+function aiEngineHTML() {
+  const provider = S.aiProvider || 'ollama';
+  const info = AI_PROVIDERS[provider] || AI_PROVIDERS.ollama;
+  const ready = aiReady(S);
+  const provOpts = Object.keys(AI_PROVIDERS)
+    .map((k) => '<option value="' + esc(k) + '"' + (k === provider ? ' selected' : '') + '>' + esc(AI_PROVIDERS[k].label) + '</option>')
+    .join('');
+  let body = '';
+
+  if (provider === 'ollama') {
+    const models = Array.isArray(S.ollamaModels) ? S.ollamaModels : [];
+    const modelOpts = models.length
+      ? models.map((m) => '<option value="' + esc(m) + '"' + (m === S.activeModel ? ' selected' : '') + '>' + esc(m) + '</option>').join('')
+      : '<option value="">' + esc(t('home.ollamaOffline')) + '</option>';
+    const pullModel = String(ui.pullModel || 'llama3.2:1b');
+    body =
+      '<div class="ss-field"><label>' + esc(t('ai.ollamaUrl')) + '</label><input class="ss-input" data-model="ollamaUrl" value="' + esc(S.ollamaUrl || '') + '" placeholder="http://127.0.0.1:11434" inputmode="url" autocapitalize="off" /></div>' +
+      '<div class="ss-row" style="margin-top:10px;flex-wrap:wrap">' +
+      '<button class="ss-btn sm tonal" data-act="ai-detect"' + (ui.detectBusy ? ' disabled' : '') + '>' + (ui.detectBusy ? '⏳ ' + esc(t('ai.detectBusy')) : esc(t('ai.detect'))) + '</button>' +
+      '<button class="ss-btn sm outline" data-act="ai-refresh"' + (ui.modelsBusy ? ' disabled' : '') + '>' + (ui.modelsBusy ? '⏳ ' + esc(t('common.working')) : '🔄 ' + esc(t('ai.refreshModels'))) + '</button>' +
+      '<button class="ss-btn sm outline" data-act="ai-save-url">' + esc(t('common.save')) + '</button>' +
+      '</div>' +
+      '<div class="ss-field" style="margin-top:10px"><label>' + esc(t('ai.activeModel')) + '</label>' +
+      '<select class="ss-select" data-act="ai-model">' + modelOpts + '</select></div>' +
+      '<hr class="ss-divider" />' +
+      '<div class="ss-sub" style="font-weight:600">' + esc(t('ai.pullTitle')) + '</div>' +
+      '<p class="ss-hint" style="margin:4px 0 8px">' + esc(t('ai.pullSub')) + '</p>' +
+      '<div class="ss-field"><label>' + esc(t('ai.pullModel')) + '</label><input class="ss-input" data-ui="pullModel" value="' + esc(pullModel) + '" placeholder="llama3.2:1b" autocapitalize="off" /></div>' +
+      '<div class="ss-chips" style="margin:8px 0">' +
+      OLLAMA_QUICK_MODELS.map((m) => '<button class="ss-chip' + (pullModel === m ? ' is-active' : '') + '" data-act="ai-pull-pick" data-name="' + esc(m) + '">' + esc(m) + '</button>').join('') +
+      '</div>' +
+      '<button class="ss-btn sm tonal block" data-act="ai-pull"' + (ui.pullBusy ? ' disabled' : '') + '>' +
+      (ui.pullBusy ? '⏳ ' + esc(t('ai.pulling', { status: ui.pullStatus || '' })) : '⬇️ ' + esc(t('ai.pullStart'))) +
+      '</button>' +
+      '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.voiceNote')) + '</p>' +
+      '<hr class="ss-divider" />' +
+      '<button class="ss-btn sm outline" data-act="ai-help">' + (ui.aiHelpOpen ? '▾ ' : '▸ ') + esc(t('ai.setupTitle')) + '</button>' +
+      (ui.aiHelpOpen
+        ? '<p class="ss-hint" style="margin:8px 0 6px">' + esc(t('ai.setupSub')) + '</p>' +
+          '<pre class="ss-code">' + esc(OLLAMA_SETUP) + '</pre>' +
+          '<div class="ss-row" style="gap:6px;flex-wrap:wrap;margin-top:8px">' +
+          '<button class="ss-btn sm" data-act="ai-copy-setup">' + esc(t('ai.copySetup')) + '</button>' +
+          '<a class="ss-btn sm outline" href="https://play.google.com/store/search?q=Termux&c=apps" target="_blank" rel="noopener">' + esc(t('ai.openTermux')) + '</a>' +
+          '<a class="ss-btn sm outline" href="https://play.google.com/store/search?q=PocketPal%20AI&c=apps" target="_blank" rel="noopener">' + esc(t('ai.openPocketpal')) + '</a>' +
+          '</div>'
+        : '');
+  } else {
+    body =
+      '<div class="ss-field"><label>' + esc(t('ai.apiBaseUrl')) + '</label><input class="ss-input" data-model="api.baseUrl" value="' + esc(S.api.baseUrl || info.baseUrl || '') + '" placeholder="' + esc(info.baseUrl || 'https://.../v1') + '" inputmode="url" autocapitalize="off" /></div>' +
+      (info.needsKey
+        ? '<div class="ss-field" style="margin-top:10px"><label>' + esc(t('ai.apiKey')) + '</label>' +
+          '<input class="ss-input" type="' + (ui.apiKeyVisible ? 'text' : 'password') + '" data-model="api.apiKey" value="' + esc(S.api.apiKey || '') + '" placeholder="' + esc(t('ai.apiKeyPh')) + '" autocomplete="off" autocapitalize="off" />' +
+          '<p class="ss-hint" style="margin:6px 0 0">' + esc(t('ai.apiKeyHint')) + '</p></div>'
+        : '') +
+      '<div class="ss-field" style="margin-top:10px"><label>' + esc(t('ai.apiModel')) + '</label><input class="ss-input" data-model="api.model" value="' + esc(S.api.model || info.model || '') + '" placeholder="' + esc(info.model || 'model-id') + '" autocapitalize="off" /></div>' +
+      '<div class="ss-row" style="margin-top:10px;flex-wrap:wrap">' +
+      '<button class="ss-btn sm tonal" data-act="ai-save-api"' + (ui.apiTestBusy ? ' disabled' : '') + '>' +
+      (ui.apiTestBusy ? '⏳ ' + esc(t('ai.checking')) : esc(t('ai.saveApi'))) + '</button>' +
+      (info.needsKey ? '<button class="ss-btn sm outline" data-act="ai-toggle-key" aria-label="API key">' + (ui.apiKeyVisible ? '🙈' : '👁') + '</button>' : '') +
+      '</div>' +
+      '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.apiLocalHint')) + '</p>';
+  }
+
+  return (
     '<section class="ss-card tint">' +
-    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🧠</span>' + esc(t('ai.localModel')) + '</h3>' +
-    '<span class="ss-badge ' + (S.activeModel ? 'ok' : '') + '">' + esc(S.activeModel ? t('home.ollamaReady') : t('home.ollamaOffline')) + '</span></div>' +
-    '<div class="ss-field"><label>' + esc(t('ai.ollamaUrl')) + '</label><input class="ss-input" data-model="ollamaUrl" value="' + esc(S.ollamaUrl || '') + '" placeholder="http://127.0.0.1:11434" inputmode="url" autocapitalize="off" /></div>' +
-    '<div class="ss-row" style="margin-top:10px">' +
-    '<button class="ss-btn sm tonal" data-act="ai-refresh"' + (ui.modelsBusy ? ' disabled' : '') + '>' + (ui.modelsBusy ? '⏳ ' + esc(t('common.working')) : '🔄 ' + esc(t('ai.refreshModels'))) + '</button>' +
-    '<button class="ss-btn sm outline" data-act="ai-save-url">' + esc(t('common.save')) + '</button>' +
-    '</div>' +
-    '<div class="ss-field" style="margin-top:10px"><label>' + esc(t('ai.activeModel')) + '</label>' +
-    '<select class="ss-select" data-act="ai-model">' + modelOpts + '</select></div>' +
-    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.voiceNote')) + '</p>' +
-    '</section>';
+    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🧠</span>' + esc(t('ai.engine')) + '</h3>' +
+    '<span class="ss-badge ' + (ready ? 'ok' : '') + '">' + esc(ready ? t('ai.ready') : t('ai.notReady')) + '</span></div>' +
+    '<p class="ss-sub" style="margin:0 0 10px">' + esc(t('ai.engineSub')) + '</p>' +
+    '<div class="ss-field"><label>' + esc(t('ai.provider')) + '</label>' +
+    '<select class="ss-select" data-act="ai-provider">' + provOpts + '</select></div>' +
+    '<hr class="ss-divider" />' +
+    body +
+    '</section>'
+  );
+}
+
+function aiViewHTML() {
+  const ready = aiReady(S);
+  const conn = aiEngineHTML();
 
   const chat =
     '<section class="ss-card">' +
-    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">💬</span>' + esc(t('ai.testChat')) + '</h3></div>' +
+    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">💬</span>' + esc(t('ai.testChat')) + '</h3>' +
+    (ready ? '<span class="ss-badge ok">' + esc(aiLabel(S)) + '</span>' : '') + '</div>' +
     '<div class="ss-field"><textarea class="ss-textarea" data-model="ai.draft" style="min-height:110px" placeholder="' + esc(t('ai.promptPh')) + '">' + esc(S.ai.draft || '') + '</textarea></div>' +
-    '<button class="ss-btn block" style="margin-top:10px" data-act="ai-ask"' + (ui.aiBusy ? ' disabled' : '') + '>' + (ui.aiBusy ? '⏳ ' + esc(t('ai.thinking')) : '✨ ' + esc(t('ai.ask'))) + '</button>' +
-    (!S.activeModel ? '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.offlineNoChat')) + '</p>' : '') +
+    '<button class="ss-btn block" style="margin-top:10px" data-act="ai-ask"' + (ui.aiBusy ? ' disabled' : '') + '>' + (ui.aiBusy ? '⏳ ' + esc(t('ai.thinking')) : esc(t('ai.ask'))) + '</button>' +
+    (!ready ? '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('ai.offlineNoChat')) + '</p>' : '') +
     '</section>';
 
   const resp = (S.ai.lastResponse || S.ai.lastTask)
@@ -1602,453 +1674,6 @@ function aiUsageHTML() {
 }
 
 // ---------------------------------------------------------------------------
-// Skills tab: offline library of all installed skills + creator shortcuts
-// ---------------------------------------------------------------------------
-const SKILLS = { loading: null, data: null, byId: {}, bodies: {}, bodyBusy: {}, bodyErr: {} };
-
-async function loadSkillsIndex() {
-  if (SKILLS.data) return SKILLS.data;
-  if (SKILLS.loading) return SKILLS.loading;
-  SKILLS.loading = (async () => {
-    try {
-      const r = await fetch('skills/index.json');
-      if (!r.ok) throw new Error('http ' + r.status);
-      const d = await r.json();
-      SKILLS.data = d;
-      (d.skills || []).forEach((s) => {
-        SKILLS.byId[s.id] = s;
-      });
-    } catch (e) {
-      console.warn('[sarathi] skills index failed', e);
-      SKILLS.data = { count: 0, cats: [], featured: [], skills: [] };
-    }
-    SKILLS.loading = null;
-    return SKILLS.data;
-  })();
-  return SKILLS.loading;
-}
-
-function skillById(id) {
-  return SKILLS.byId[id] || null;
-}
-
-function skillCatInfo(catId) {
-  const cats = (SKILLS.data && SKILLS.data.cats) || [];
-  const found = cats.find((c) => c.id === catId);
-  return found || { id: catId || 'other', label: 'Other', icon: '🧩' };
-}
-
-function skillPrompt(skill) {
-  if (!skill) return '';
-  const feats = (SKILLS.data && SKILLS.data.featured) || [];
-  const f = feats.find((x) => x.id === skill.id);
-  if (f && f.prompt) return f.prompt;
-  return 'Follow the "' + skill.name + '" skill and do this task: ';
-}
-
-function stripFrontmatter(text) {
-  const s = String(text || '');
-  if (!s.startsWith('---')) return s;
-  const m = s.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
-  return m ? s.slice(m[0].length) : s;
-}
-
-// ------------------------------------------------------------------ markdown (safe, small)
-
-function mdInline(s) {
-  let x = esc(String(s || ''));
-  x = x.replace(/`([^`]+)`/g, '<code class="ss-md-code">$1</code>');
-  x = x.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  x = x.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  x = x.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
-  x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_m, label, href) {
-    if (/^(https?:|mailto:)/i.test(href)) {
-      return '<a href="' + href + '" target="_blank" rel="noopener">' + label + '</a>';
-    }
-    return label;
-  });
-  return x;
-}
-
-function mdToHtml(src) {
-  const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
-  const out = [];
-  let i = 0;
-  let para = [];
-  function flushPara() {
-    if (para.length) {
-      out.push('<p>' + para.map(mdInline).join('<br>') + '</p>');
-      para = [];
-    }
-  }
-  while (i < lines.length) {
-    const ln = lines[i];
-    if (/^\s*```/.test(ln)) {
-      flushPara();
-      const code = [];
-      i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) {
-        code.push(lines[i]);
-        i++;
-      }
-      i++;
-      out.push('<pre class="ss-md-pre"><code>' + esc(code.join('\n')) + '</code></pre>');
-      continue;
-    }
-    if (/^\s*$/.test(ln)) {
-      flushPara();
-      i++;
-      continue;
-    }
-    let m = ln.match(/^(#{1,4})\s+(.*)$/);
-    if (m) {
-      flushPara();
-      const lv = m[1].length;
-      out.push('<h' + (lv + 1) + ' class="ss-md-h ss-md-h' + lv + '">' + mdInline(m[2].replace(/\s+#+\s*$/, '')) + '</h' + (lv + 1) + '>');
-      i++;
-      continue;
-    }
-    if (/^\s*([-*_])\1{2,}\s*$/.test(ln)) {
-      flushPara();
-      out.push('<hr class="ss-md-hr">');
-      i++;
-      continue;
-    }
-    if (/^\s*\|/.test(ln) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
-      flushPara();
-      const splitRow = (r) =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
-      const head = splitRow(ln);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && /^\s*\|/.test(lines[i])) {
-        rows.push(splitRow(lines[i]));
-        i++;
-      }
-      out.push(
-        '<div class="ss-md-tablewrap"><table class="ss-md-table"><thead><tr>' +
-          head.map((c) => '<th>' + mdInline(c) + '</th>').join('') +
-          '</tr></thead><tbody>' +
-          rows.map((r) => '<tr>' + r.map((c) => '<td>' + mdInline(c) + '</td>').join('') + '</tr>').join('') +
-          '</tbody></table></div>',
-      );
-      continue;
-    }
-    if (/^\s*>\s?/.test(ln)) {
-      flushPara();
-      const q = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        q.push(lines[i].replace(/^\s*>\s?/, ''));
-        i++;
-      }
-      out.push('<blockquote class="ss-md-q">' + q.map(mdInline).join('<br>') + '</blockquote>');
-      continue;
-    }
-    m = ln.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
-    if (m) {
-      flushPara();
-      const ordered = /\d/.test(m[1]);
-      const items = [];
-      while (i < lines.length) {
-        const mm = lines[i].match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
-        if (!mm) break;
-        let txt = mm[2];
-        i++;
-        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-          txt += ' ' + lines[i].trim();
-          i++;
-        }
-        items.push('<li>' + mdInline(txt) + '</li>');
-      }
-      out.push((ordered ? '<ol' : '<ul') + ' class="ss-md-list">' + items.join('') + (ordered ? '</ol>' : '</ul>'));
-      continue;
-    }
-    para.push(ln.trim());
-    i++;
-  }
-  flushPara();
-  return out.join('');
-}
-
-// ------------------------------------------------------------------ list + view
-
-function skillsFiltered() {
-  const data = SKILLS.data || { skills: [] };
-  const all = data.skills || [];
-  const q = String(ui.skillQuery || '').trim().toLowerCase();
-  const cat = ui.skillCat || 'all';
-  if (!q && cat === 'all') return all;
-  const terms = q.split(/\s+/).filter(Boolean);
-  return all.filter((s) => {
-    if (cat !== 'all' && s.cat !== cat) return false;
-    if (!terms.length) return true;
-    const hay = (s.name + ' ' + s.desc + ' ' + s.id + ' ' + s.src).toLowerCase();
-    return terms.every((w) => hay.includes(w));
-  });
-}
-
-function skillCardHTML(s) {
-  const cat = skillCatInfo(s.cat);
-  return (
-    '<div class="ss-rowitem clickable ss-skill-row" data-act="skill-open" data-id="' + esc(s.id) + '">' +
-    '<span class="ico">' + cat.icon + '</span>' +
-    '<div class="ss-grow"><div class="ss-rowitem-title ss-ellipsis">' + esc(s.name) + '</div>' +
-    '<div class="ss-rowitem-sub ss-skill-desc">' + esc(s.desc) + '</div>' +
-    '<div class="ss-skill-meta"><span class="ss-badge">' + esc(s.src) + '</span><span class="ss-skill-cat">' + esc(cat.label) + '</span></div>' +
-    '</div><span class="chev">›</span></div>'
-  );
-}
-
-function skillsListHTML() {
-  const list = skillsFiltered();
-  const limit = ui.skillLimit || 50;
-  const shown = list.slice(0, limit);
-  let html = shown.map(skillCardHTML).join('');
-  if (list.length > limit) {
-    html +=
-      '<div class="ss-row" style="justify-content:center;margin-top:8px">' +
-      '<button class="ss-btn sm tonal" data-act="skill-more">' + esc(t('skills.more')) + ' (+' + Math.min(60, list.length - limit) + ')</button></div>';
-  }
-  if (!list.length) {
-    html = '<div class="ss-empty"><span class="big">🔍</span>' + esc(t('skills.empty')) + '</div>';
-  }
-  return html;
-}
-
-function skillCountText() {
-  const total = (SKILLS.data && SKILLS.data.count) || 0;
-  const n = skillsFiltered().length;
-  return n === total ? t('skills.count', { n }) : t('skills.countFiltered', { n, total });
-}
-
-function refreshSkillList() {
-  const list = document.getElementById('skillList');
-  const cnt = document.getElementById('skillCount');
-  if (cnt) cnt.textContent = skillCountText();
-  if (list) list.innerHTML = skillsListHTML();
-  const feat = document.getElementById('skillFeatured');
-  if (feat) {
-    const searching = !!(ui.skillQuery && ui.skillQuery.trim());
-    feat.hidden = searching || (ui.skillCat || 'all') !== 'all';
-  }
-}
-
-function skillFeaturedHTML() {
-  const feats = (SKILLS.data && SKILLS.data.featured) || [];
-  if (!feats.length) return '';
-  const cards = feats
-    .map((f) => {
-      const s = skillById(f.id) || { id: f.id, name: f.id, desc: '' };
-      return (
-        '<div class="ss-feat">' +
-        '<button class="ss-feat-main" data-act="skill-open" data-id="' + esc(f.id) + '">' +
-        '<span class="ss-feat-ico" aria-hidden="true">' + f.icon + '</span>' +
-        '<span class="ss-feat-txt"><b>' + esc(s.name) + '</b><small>' + esc(s.desc) + '</small></span>' +
-        '</button>' +
-        '<div class="ss-feat-actions">' +
-        '<button class="ss-btn sm tonal" data-act="skill-copy-prompt" data-id="' + esc(f.id) + '">📋 ' + esc(t('skills.copyPrompt')) + '</button>' +
-        '<button class="ss-btn sm outline" data-act="skill-ask-ai" data-id="' + esc(f.id) + '">🤖 ' + esc(t('skills.ai')) + '</button>' +
-        '</div></div>'
-      );
-    })
-    .join('');
-  return (
-    '<section class="ss-card tint" id="skillFeatured">' +
-    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">⭐</span>' + esc(t('skills.featured')) + '</h3>' +
-    '<span class="ss-badge scheduled">' + feats.length + '</span></div>' +
-    '<p class="ss-sub">' + esc(t('skills.featuredSub')) + '</p>' +
-    '<div class="ss-featgrid">' + cards + '</div></section>'
-  );
-}
-
-function skillsViewHTML() {
-  if (!SKILLS.data) {
-    loadSkillsIndex().then(() => {
-      if (route.tab === 'skills' && !ui.modal) render();
-    });
-    return '<div class="ss-card"><div class="ss-empty"><span class="big">⏳</span>' + esc(t('skills.loading')) + '</div></div>';
-  }
-  const cats = SKILLS.data.cats || [];
-  const active = ui.skillCat || 'all';
-  if (active !== 'all' && !cats.some((c) => c.id === active)) ui.skillCat = 'all';
-  const act = ui.skillCat || 'all';
-  const total = SKILLS.data.count || 0;
-
-  const searchCard =
-    '<section class="ss-card">' +
-    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🧩</span>' + esc(t('skills.library')) + '</h3>' +
-    '<span class="ss-badge ok">' + total + '</span></div>' +
-    '<div class="ss-field"><input class="ss-input" type="search" data-skill="query" value="' + esc(ui.skillQuery || '') + '" placeholder="' + esc(t('skills.searchPh')) + '" autocapitalize="off" autocomplete="off" /></div>' +
-    '<div class="ss-chips" style="margin-top:8px">' +
-    '<button class="ss-chip ' + (act === 'all' ? 'is-active' : '') + '" data-act="skill-cat" data-v="all">' + esc(t('skills.all')) + ' <span class="cnt">' + total + '</span></button>' +
-    cats
-      .map(
-        (c) =>
-          '<button class="ss-chip ' + (act === c.id ? 'is-active' : '') + '" data-act="skill-cat" data-v="' + esc(c.id) + '">' +
-          c.icon + ' ' + esc(c.label) + ' <span class="cnt">' + c.count + '</span></button>',
-      )
-      .join('') +
-    '</div>' +
-    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('skills.offlineNote')) + '</p>' +
-    '</section>';
-
-  const featured = skillFeaturedHTML();
-
-  const listCard =
-    '<div class="ss-section-title" id="skillCount">' + esc(skillCountText()) + '</div>' +
-    '<section class="ss-card ss-skill-list" id="skillList">' + skillsListHTML() + '</section>';
-
-  return searchCard + featured + listCard;
-}
-
-function skillDetailHTML() {
-  const m = ui.modal;
-  const s = m ? skillById(m.id) : null;
-  if (!s) return '';
-  const cat = skillCatInfo(s.cat);
-  const body = SKILLS.bodies[s.id];
-  const kb = Math.max(1, Math.round((s.size || 0) / 1024));
-  const bodyHTML =
-    body != null
-      ? '<div class="ss-md">' + mdToHtml(stripFrontmatter(body)) + '</div>'
-      : SKILLS.bodyErr[s.id]
-        ? '<div class="ss-empty"><span class="big">⚠️</span>' + esc(t('skills.bodyErr')) + '</div>'
-        : '<div class="ss-empty"><span class="big">⏳</span>' + esc(t('skills.loading')) + '</div>';
-
-  const info =
-    '<section class="ss-card tint">' +
-    '<p class="ss-sub" style="margin-top:0">' + esc(s.desc) + '</p>' +
-    '<div class="ss-row" style="flex-wrap:wrap;gap:6px">' +
-    '<span class="ss-badge">' + esc(s.src) + '</span>' +
-    '<span class="ss-badge scheduled">' + cat.icon + ' ' + esc(cat.label) + '</span>' +
-    '<span class="ss-badge">' + kb + ' KB</span>' +
-    '</div>' +
-    '<div class="ss-row" style="margin-top:10px;flex-wrap:wrap;gap:6px">' +
-    '<button class="ss-btn sm tonal" data-act="skill-copy-prompt" data-id="' + esc(s.id) + '">📋 ' + esc(t('skills.copyPrompt')) + '</button>' +
-    '<button class="ss-btn sm" data-act="skill-ask-ai" data-id="' + esc(s.id) + '">🤖 ' + esc(t('skills.askAi')) + '</button>' +
-    '<button class="ss-btn sm outline" data-act="skill-copy-body" data-id="' + esc(s.id) + '">📄 ' + esc(t('skills.copyBody')) + '</button>' +
-    '</div></section>';
-
-  return (
-    '<div class="ss-skillpage">' +
-    '<div class="ss-skill-head">' +
-    '<button class="ss-appbar-back" data-act="skill-close" aria-label="' + esc(t('common.back')) + '">‹</button>' +
-    '<div class="ss-grow"><h2 class="ss-skill-title">' + esc(s.name) + '</h2>' +
-    '<div class="ss-small ss-muted">' + esc(t('skills.detailSub')) + '</div></div>' +
-    '<button class="ss-sheet-x" data-act="skill-close" aria-label="' + esc(t('common.close')) + '">✕</button>' +
-    '</div>' +
-    '<div class="ss-skill-body" id="skillBody">' +
-    info +
-    '<section class="ss-card">' +
-    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📘</span>' + esc(t('skills.instructions')) + '</h3></div>' +
-    bodyHTML +
-    '</section>' +
-    '</div></div>'
-  );
-}
-
-async function loadSkillBody(id) {
-  if (SKILLS.bodies[id] != null) return SKILLS.bodies[id];
-  if (SKILLS.bodyBusy[id]) return null;
-  SKILLS.bodyBusy[id] = true;
-  try {
-    const r = await fetch('skills/b/' + encodeURIComponent(id) + '.md');
-    if (!r.ok) throw new Error('http ' + r.status);
-    SKILLS.bodies[id] = await r.text();
-  } catch (e) {
-    console.warn('[sarathi] skill body failed', id, e);
-    SKILLS.bodyErr[id] = true;
-  }
-  SKILLS.bodyBusy[id] = false;
-  return SKILLS.bodies[id] != null ? SKILLS.bodies[id] : null;
-}
-
-async function handleSkillsAction(act, id, v) {
-  switch (act) {
-    case 'skill-cat': {
-      ui.skillCat = v || 'all';
-      ui.skillLimit = 50;
-      render();
-      return true;
-    }
-    case 'skill-more': {
-      ui.skillLimit = (ui.skillLimit || 50) + 60;
-      refreshSkillList();
-      return true;
-    }
-    case 'skill-open': {
-      const s = skillById(id);
-      if (!s) {
-        toast(t('common.error'));
-        return true;
-      }
-      ui.modal = { kind: 'skill', id };
-      render();
-      if (SKILLS.bodies[id] == null && !SKILLS.bodyErr[id]) {
-        loadSkillBody(id).then((body) => {
-          const el = document.getElementById('skillBody');
-          if (ui.modal && ui.modal.kind === 'skill' && ui.modal.id === id && el) {
-            const sec = el.querySelector('.ss-card:last-child');
-            if (sec) {
-              const holder = sec.querySelector('.ss-md, .ss-empty');
-              if (holder) {
-                holder.outerHTML =
-                  body != null
-                    ? '<div class="ss-md">' + mdToHtml(stripFrontmatter(body)) + '</div>'
-                    : '<div class="ss-empty"><span class="big">⚠️</span>' + esc(t('skills.bodyErr')) + '</div>';
-              }
-            }
-          }
-        });
-      }
-      return true;
-    }
-    case 'skill-close': {
-      ui.modal = null;
-      render();
-      return true;
-    }
-    case 'skill-copy-prompt': {
-      const s = skillById(id);
-      if (!s) return true;
-      await copyText(skillPrompt(s), 'skills.copied');
-      return true;
-    }
-    case 'skill-copy-body': {
-      const s = skillById(id);
-      if (!s) return true;
-      let body = SKILLS.bodies[id];
-      if (body == null) body = await loadSkillBody(id);
-      if (body == null) {
-        toast(t('skills.bodyErr'));
-        return true;
-      }
-      await copyText(body, 'skills.copied');
-      return true;
-    }
-    case 'skill-ask-ai': {
-      const s = skillById(id);
-      if (!s) return true;
-      S.ai = S.ai || {};
-      S.ai.draft = skillPrompt(s);
-      saveState(S);
-      ui.modal = null;
-      route.sub = null;
-      route.tab = 'ai';
-      render();
-      toast(t('skills.sentAi'));
-      return true;
-    }
-  }
-  return false;
-}
-
-// ---------------------------------------------------------------------------
 // More tab + sub screens
 // ---------------------------------------------------------------------------
 function moreViewHTML() {
@@ -2086,7 +1711,7 @@ function moreViewHTML() {
 
   const about =
     '<section class="ss-card tint"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🪶</span>' + esc(t('more.about')) + '</h3>' +
-    '<span class="ss-badge scheduled">v1.0.0</span></div>' +
+    '<span class="ss-badge scheduled">v1.1.0</span></div>' +
     '<p class="ss-sub">' + esc(t('more.aboutSub')) + '</p>' +
     '<p class="ss-hint" style="margin:0">' + esc(t('settings.aboutText')) + '</p></section>';
 
@@ -2306,188 +1931,6 @@ function safetySubHTML() {
 
 function safetyViewHTML() {
   return safetySubHTML();
-}
-
-// ---------------------------------------------------------------------------
-// Integrations
-// ---------------------------------------------------------------------------
-function integrationsViewHTML() {
-  const demo = !!S.settings.demoPublish;
-  const platRows = PLATFORMS.map(([id, key]) => {
-    const ico = id === 'facebook' ? '📘' : id === 'instagram' ? '📸' : '▶️';
-    return (
-      '<div class="ss-rowitem"><span class="ico">' + ico + '</span><div class="ss-grow">' +
-      '<div class="ss-rowitem-title">' + esc(t(key)) + '</div>' +
-      '<div class="ss-rowitem-sub">' + esc(demo ? t('int.platformDemo') : t('int.platformNeedOAuth')) + '</div></div>' +
-      '<span class="ss-badge ' + (demo ? 'scheduled' : 'pending_approval') + '">' + esc(demo ? t('int.platformDemo') : t('int.platformNeedOAuth')) + '</span></div>'
-    );
-  }).join('');
-  const platforms =
-    '<section class="ss-card tint"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📲</span>' + esc(t('int.platforms')) + '</h3></div>' +
-    '<p class="ss-sub">' + esc(t('int.platformsSub')) + '</p>' + platRows +
-    '<div class="ss-split" style="margin-top:8px"><div><div class="ss-strong" style="font-size:13px">' + esc(t('int.demoToggle')) + '</div>' +
-    '<div class="ss-hint">' + esc(t('int.demoToggleSub')) + '</div></div>' +
-    '<button class="ss-switch ' + (demo ? 'on' : '') + '" data-act="toggle-setting" data-v="demoPublish" role="switch" aria-checked="' + demo + '"></button></div>' +
-    '<div class="ss-banner" style="margin-top:10px">' + esc(t('int.platformNote')) + '</div>' +
-    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.setupChecklist')) + '</div>' +
-    '<div class="ss-col" style="gap:6px;margin-top:6px">' +
-    [['int.oauthFb', '📘'], ['int.oauthIg', '📸'], ['int.oauthYt', '▶️'], ['int.oauthSecurity', '🔐']].map(([k, e]) =>
-      '<div class="ss-small ss-muted" style="line-height:1.5">' + e + ' ' + esc(t(k)) + '</div>').join('') +
-    '</div>' +
-    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.oauthTitle')) + '</div>' +
-    '<p class="ss-hint" style="margin:4px 0 0">' + esc(t('int.phasesNote')) + '</p></section>';
-
-  const feeds = S.feeds.map((f) => {
-    return (
-      '<div class="ss-rowitem"><span class="ico">📡</span><div class="ss-grow">' +
-      '<div class="ss-rowitem-title ss-ellipsis">' + esc(f.name) + '</div>' +
-      '<div class="ss-rowitem-sub ss-ellipsis">' + esc(f.url) + '</div>' +
-      '<div class="ss-rowitem-sub">' + esc((f.lastFetchedAt ? '✓ ' + fmtDT(f.lastFetchedAt) : '—') + (f.lastError ? ' · ⚠️ ' + f.lastError : '')) + '</div></div>' +
-      '<button class="ss-btn sm danger-soft" data-act="feed-remove" data-id="' + esc(f.id) + '" aria-label="' + esc(t('common.remove')) + '">✕</button></div>'
-    );
-  }).join('');
-
-  const items = S.feedItems.slice(0, 12).map((it) => {
-    return (
-      '<div class="ss-rowitem"><span class="ico">📰</span><div class="ss-grow">' +
-      '<div class="ss-rowitem-title" style="font-size:13px">' + esc(it.title) + '</div>' +
-      '<div class="ss-rowitem-sub">' + esc(it.feedName + ' · ' + fmtDT(it.publishedAt || it.fetchedAt)) + '</div>' +
-      '<div class="ss-row" style="gap:6px;margin-top:6px">' +
-      '<button class="ss-btn sm tonal" data-act="item-draft" data-id="' + esc(it.id) + '">✏️ ' + esc(t('int.createDraft')) + '</button>' +
-      (it.link ? '<button class="ss-btn sm outline" data-act="item-open" data-id="' + esc(it.id) + '">🔗 ' + esc(t('common.open')) + '</button>' : '') +
-      '</div></div></div>'
-    );
-  }).join('');
-
-  const rss =
-    '<section class="ss-card"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📡</span>' + esc(t('int.rss')) + '</h3></div>' +
-    '<p class="ss-sub">' + esc(t('int.rssSub')) + '</p>' +
-    '<div class="ss-field"><label>' + esc(t('int.feedName')) + '</label><input class="ss-input" data-ui="rssName" value="' + esc(ui.rssName) + '" placeholder="' + esc(t('int.feedNamePh')) + '" /></div>' +
-    '<div class="ss-field" style="margin-top:8px"><label>' + esc(t('int.feedUrl')) + '</label><input class="ss-input" data-ui="rssUrl" value="' + esc(ui.rssUrl) + '" placeholder="https://example.com/feed.xml" inputmode="url" autocapitalize="off" /></div>' +
-    '<div class="ss-row" style="margin-top:10px">' +
-    '<button class="ss-btn sm" data-act="feed-add">＋ ' + esc(t('int.addFeed')) + '</button>' +
-    '<button class="ss-btn sm tonal" data-act="rss-fetch"' + (ui.rssBusy ? ' disabled' : '') + '>' + (ui.rssBusy ? '⏳ ' + esc(t('int.fetching')) : '🔄 ' + esc(t('int.fetch'))) + '</button>' +
-    '<button class="ss-btn sm tonal" data-act="rss-digest">📨 ' + esc(t('int.digest')) + '</button>' +
-    '</div>' +
-    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.feedName')) + ' · ' + S.feeds.length + '</div>' +
-    (S.feeds.length ? feeds : '<div class="ss-empty">' + esc(t('int.noFeeds')) + '</div>') +
-    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.latestItems')) + '</div>' +
-    (S.feedItems.length ? items : '<div class="ss-empty"><span class="big">📰</span>' + esc(t('int.noItems')) + '</div>') +
-    '</section>';
-
-  const gl = S.githubLast;
-  const gh =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">🐙</span>' + esc(t('int.github')) + '</h3>' +
-    '<p class="ss-sub">' + esc(t('int.githubSub')) + '</p>' +
-    '<div class="ss-field"><label>' + esc(t('int.repo')) + '</label><input class="ss-input" data-ui="repoInput" value="' + esc(ui.repoInput) + '" placeholder="' + esc(t('int.repoPh')) + '" autocapitalize="off" /></div>' +
-    '<button class="ss-btn sm tonal" style="margin-top:9px" data-act="repo-fetch"' + (ui.repoBusy ? ' disabled' : '') + '>' + (ui.repoBusy ? '⏳ ' + esc(t('common.working')) : '🔄 ' + esc(t('int.fetchRepo'))) + '</button>' +
-    (gl
-      ? '<div class="ss-card" style="margin-top:10px;background:var(--ag-surface-container)"><div class="ss-strong">' + esc(gl.full_name || '—') + '</div>' +
-        '<p class="ss-sub" style="margin:4px 0 8px">' + esc(gl.description || '—') + '</p>' +
-        '<div class="ss-row"><span class="ss-badge">⭐ ' + esc(gl.stargazers_count ?? 0) + '</span><span class="ss-badge">🍴 ' + esc(gl.forks_count ?? 0) + '</span>' +
-        (gl.language ? '<span class="ss-badge scheduled">' + esc(gl.language) + '</span>' : '') +
-        (gl.html_url ? '<button class="ss-btn sm outline" data-act="repo-open">🔗 ' + esc(t('common.open')) + '</button>' : '') + '</div></div>'
-      : '') +
-    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('int.repoHint')) + '</p></section>';
-
-  const notion =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📓</span>' + esc(t('int.notion')) + '</h3>' +
-    '<p class="ss-sub">' + esc(t('int.notionSub')) + '</p>' +
-    (S.integrations.notionName ? '<div class="ss-banner teal" style="margin-bottom:8px">✓ ' + esc(t('int.connectedAs', { name: S.integrations.notionName })) + '</div>' : '') +
-    '<div class="ss-field"><label>' + esc(t('int.notionToken')) + '</label><input class="ss-input" type="password" data-model="integrations.notionToken" value="' + esc(S.integrations.notionToken || '') + '" placeholder="' + esc(t('int.notionTokenPh')) + '" autocomplete="off" autocapitalize="off" /></div>' +
-    '<div class="ss-row" style="margin-top:9px">' +
-    '<button class="ss-btn sm tonal" data-act="notion-save">' + esc(t('int.saveToken')) + '</button>' +
-    '<button class="ss-btn sm" data-act="notion-test">' + esc(t('int.testConnection')) + '</button></div></section>';
-
-  const drive =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">☁️</span>' + esc(t('int.drive')) + '</h3>' +
-    '<p class="ss-sub">' + esc(t('int.driveSub')) + '</p>' +
-    (S.integrations.driveName ? '<div class="ss-banner teal" style="margin-bottom:8px">✓ ' + esc(t('int.driveConnected', { name: S.integrations.driveName })) + '</div>' : '') +
-    '<div class="ss-field"><label>' + esc(t('int.driveToken')) + '</label><input class="ss-input" type="password" data-model="integrations.driveToken" value="' + esc(S.integrations.driveToken || '') + '" autocomplete="off" autocapitalize="off" /></div>' +
-    '<div class="ss-row" style="margin-top:9px">' +
-    '<button class="ss-btn sm tonal" data-act="drive-save">' + esc(t('int.saveToken')) + '</button>' +
-    '<button class="ss-btn sm" data-act="drive-test">' + esc(t('int.testDrive')) + '</button></div>' +
-    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('int.driveNote')) + '</p></section>';
-
-  const email =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">✉️</span>' + esc(t('int.email')) + '</h3>' +
-    '<p class="ss-sub">' + esc(t('int.emailSub')) + '</p>' +
-    '<div class="ss-field"><label>' + esc(t('int.recipient')) + '</label><input class="ss-input" type="email" data-model="settings.email" value="' + esc(S.settings.email || '') + '" placeholder="' + esc(t('int.emailPh')) + '" inputmode="email" autocapitalize="off" /></div>' +
-    '<div class="ss-row" style="margin-top:9px">' +
-    '<button class="ss-btn sm" data-act="report-generate">📝 ' + esc(t('int.emailReport')) + '</button>' +
-    '<button class="ss-btn sm tonal" data-act="report-open-email">✉️ ' + esc(t('int.openEmail')) + '</button>' +
-    '<button class="ss-btn sm tonal" data-act="report-share">📤 ' + esc(t('int.shareReport')) + '</button></div>' +
-    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.reportCard')) + '</div>' +
-    (S.lastReport
-      ? '<pre class="ss-pre" style="margin-top:6px">' + esc(S.lastReport) + '</pre>'
-      : '<div class="ss-empty">' + esc(t('int.noReport')) + '</div>') +
-    '</section>';
-
-  return platforms + rss + gh + notion + drive + email;
-}
-
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-function settingsViewHTML() {
-  const lang =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">🌐</span>' + esc(t('settings.lang')) + '</h3>' +
-    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.langSub')) + '</p>' +
-    '<div class="ss-row">' +
-    '<button class="ss-chip ' + (getLang() === 'hi' ? 'is-active' : '') + '" data-act="set-lang" data-v="hi">हिंदी</button>' +
-    '<button class="ss-chip ' + (getLang() === 'en' ? 'is-active' : '') + '" data-act="set-lang" data-v="en">English</button>' +
-    '</div></section>';
-
-  const toggles =
-    '<section class="ss-card">' +
-    '<div class="ss-split" style="margin-bottom:10px"><div class="ss-grow"><div class="ss-strong" style="font-size:13.5px">🧪 ' + esc(t('settings.demo')) + '</div>' +
-    '<div class="ss-hint">' + esc(t('settings.demoSub')) + '</div></div>' +
-    '<button class="ss-switch ' + (S.settings.demoPublish ? 'on' : '') + '" data-act="toggle-setting" data-v="demoPublish" role="switch" aria-checked="' + !!S.settings.demoPublish + '"></button></div>' +
-    '<div class="ss-split"><div class="ss-grow"><div class="ss-strong" style="font-size:13.5px">🔔 ' + esc(t('settings.failureAlerts')) + '</div>' +
-    '<div class="ss-hint">' + esc(t('settings.failureAlertsSub')) + '</div></div>' +
-    '<button class="ss-switch ' + (S.settings.failureAlerts ? 'on' : '') + '" data-act="toggle-setting" data-v="failureAlerts" role="switch" aria-checked="' + !!S.settings.failureAlerts + '"></button></div>' +
-    '</section>';
-
-  const backup =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">💾</span>' + esc(t('settings.backup')) + '</h3>' +
-    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.backupSub')) + '</p>' +
-    '<div class="ss-row">' +
-    '<button class="ss-btn sm" data-act="backup-export">⬇️ ' + esc(t('settings.export')) + '</button>' +
-    '<button class="ss-btn sm tonal" data-act="backup-share">📤 ' + esc(t('settings.exportShared')) + '</button>' +
-    '<button class="ss-btn sm outline" data-act="backup-import">⬆️ ' + esc(t('settings.import')) + '</button>' +
-    '</div>' +
-    (ui.lastBackupPath ? '<p class="ss-thumb-file" style="margin:8px 0 0">' + esc(ui.lastBackupPath) + '</p>' : '') +
-    '</section>';
-
-  const summary = t('settings.dataSummarySub', {
-    drafts: S.posts.length,
-    prompts: S.prompts.length,
-    macros: S.macros.length,
-    audit: S.audit.length,
-  });
-  const data =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📦</span>' + esc(t('settings.dataSummary')) + '</h3>' +
-    '<p class="ss-sub" style="margin-top:4px">' + esc(summary) + '</p>' +
-    '<div class="ss-row">' +
-    '<button class="ss-btn sm outline" data-act="replay-onboarding">🎓 ' + esc(t('settings.onboarding')) + '</button>' +
-    '<button class="ss-btn sm danger-soft" data-act="reset-all">♻️ ' + esc(t('settings.reset')) + '</button>' +
-    '</div><p class="ss-hint" style="margin:8px 0 0">' + esc(t('settings.resetSub')) + '</p></section>';
-
-  const shortcut =
-    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📌</span>' + esc(t('settings.shortcut')) + '</h3>' +
-    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.shortcutSub')) + '</p>' +
-    '<p class="ss-hint" style="margin:0 0 6px">' + esc(t('more.launcherDesc')) + '</p>' +
-    '<p class="ss-hint" style="margin:0">' + esc(t('more.widgetsDesc')) + '</p></section>';
-
-  const brand =
-    '<section class="ss-card tint"><h3 class="ss-card-title"><span class="ss-emoji">🎨</span>' + esc(t('settings.brand')) + '</h3>' +
-    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.brandSub')) + '</p>' +
-    '<div class="ss-row"><span class="ss-badge scheduled">' + esc(t('settings.version')) + '</span>' +
-    '<span class="ss-badge">#0B5E57</span></div>' +
-    '<p class="ss-hint" style="margin:10px 0 0">' + esc(t('settings.aboutText')) + '</p>' +
-    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('settings.phaseNote')) + '</p></section>';
-
-  return lang + toggles + backup + data + shortcut + brand;
 }
 
 // ---------------------------------------------------------------------------
@@ -2830,7 +2273,8 @@ async function fetchRssNow() {
 }
 
 async function ensureModelsLoaded() {
-  if (Array.isArray(S.ollamaModels) && S.ollamaModels.length) return true;
+  if ((S.aiProvider || 'ollama') !== 'ollama') return aiReady(S);
+  if (aiReady(S)) return true;
   try {
     const models = await listOllamaModels(S);
     saveState(S);
@@ -2849,14 +2293,14 @@ async function aiAskNow(task) {
   }
   const ready = await ensureModelsLoaded();
   if (!ready) {
-    toast(t('ai.modelsOffline'), { long: true });
+    toast(t('ai.offlineNoChat'), { long: true });
     render();
     return;
   }
   ui.aiBusy = true;
   render();
   try {
-    const r = await askOllama(S, prompt, { task: task || 'Quick chat' });
+    const r = await askAI(S, prompt, { task: task || 'Quick chat' });
     S.ai.lastResponse = r.text;
     S.ai.lastTask = task || 'Quick chat';
     recordStep('ai_chat', prompt.slice(0, 140));
@@ -3763,7 +3207,7 @@ async function handleAction(el) {
         break;
       }
       if (!(await ensureModelsLoaded())) {
-        toast(t('ai.modelsOffline'), { long: true });
+        toast(t('ai.offlineNoChat'), { long: true });
         render();
         break;
       }
@@ -3775,10 +3219,10 @@ async function handleAction(el) {
           ? builtin.content
           : 'Topic: {{topic}}. Write a balanced Hinglish caption with 5 Hindi hashtags. No links.';
         const prompt = template.replace(/\{\{topic\}\}/g, topic);
-        const r = await askOllama(S, prompt, { task: 'Caption' });
+        const r = await askAI(S, prompt, { task: 'Caption' });
         S.studio.caption = r.text.trim();
         S.studio.hashtags = makeHashtags(topic);
-        addAudit(S, 'caption', `Local AI caption generated (${S.activeModel})`);
+        addAudit(S, 'caption', `AI caption generated (${aiLabel(S)})`);
         recordStep('ai_chat', topic.slice(0, 120));
         saveState(S);
         toast(t('studio.aiCaptionUsed'));
@@ -4224,6 +3668,103 @@ async function handleAction(el) {
       await aiAskNow('Quick chat');
       break;
     }
+    case 'ai-detect': {
+      if (ui.detectBusy) break;
+      ui.detectBusy = true;
+      render();
+      try {
+        const found = await detectLocalServers(S);
+        if (found) {
+          saveState(S);
+          const label = aiLabel(S) || found.baseUrl;
+          toast(t('ai.detectFound', { label: found.label, model: label }), { long: true });
+        } else {
+          toast(t('ai.detectNone'), { long: true });
+        }
+      } catch (e) {
+        toast((e?.message || t('common.error')).slice(0, 180), { long: true });
+      } finally {
+        ui.detectBusy = false;
+        saveState(S);
+        render();
+      }
+      break;
+    }
+    case 'ai-save-api': {
+      if (ui.apiTestBusy) break;
+      const info = AI_PROVIDERS[S.aiProvider] || AI_PROVIDERS.custom;
+      const base = String(S.api.baseUrl || info.baseUrl || '').trim();
+      const model = String(S.api.model || info.model || '').trim();
+      const key = String(S.api.apiKey || '').trim();
+      if (!/^https?:\/\/[^\s/]+/i.test(base) || !model || (info.needsKey && !key)) {
+        toast(t('ai.needApiFields'), { long: true });
+        break;
+      }
+      S.api = { baseUrl: base.replace(/\/+$/, ''), model, apiKey: key };
+      ui.apiTestBusy = true;
+      render();
+      try {
+        await testAI(S);
+        addAudit(S, 'ai', `API saved & tested: ${info.label} · ${model}`);
+        saveState(S);
+        toast(t('ai.apiSaved'), { long: true });
+      } catch (e) {
+        toast(t('ai.apiFailed', { msg: (e?.message || t('common.error')).slice(0, 140) }), { long: true });
+      } finally {
+        ui.apiTestBusy = false;
+        saveState(S);
+        render();
+      }
+      break;
+    }
+    case 'ai-toggle-key': {
+      ui.apiKeyVisible = !ui.apiKeyVisible;
+      render();
+      break;
+    }
+    case 'ai-pull-pick': {
+      ui.pullModel = v;
+      render();
+      break;
+    }
+    case 'ai-pull': {
+      if (ui.pullBusy) break;
+      const name = String(ui.pullModel || '').trim();
+      if (!name) {
+        toast(t('ai.needApiFields'));
+        break;
+      }
+      ui.pullBusy = true;
+      ui.pullStatus = '';
+      render();
+      try {
+        const res = await pullOllamaModel(S, name, (row) => {
+          const status = String(row.status || '');
+          if (status && status !== ui.pullStatus) {
+            ui.pullStatus = status.slice(0, 90);
+            render();
+          }
+        });
+        toast(t('ai.pullDone', { model: res.model }), { long: true });
+      } catch (e) {
+        toast(t('ai.pullErr', { msg: (e?.message || t('common.error')).slice(0, 140) }), { long: true });
+      } finally {
+        ui.pullBusy = false;
+        ui.pullStatus = '';
+        saveState(S);
+        render();
+      }
+      break;
+    }
+    case 'ai-help': {
+      ui.aiHelpOpen = !ui.aiHelpOpen;
+      render();
+      break;
+    }
+    case 'ai-copy-setup': {
+      await copyText(OLLAMA_SETUP, 'common.copied');
+      break;
+    }
     case 'ai-response-draft': {
       if (!String(S.ai.lastResponse || '').trim()) {
         toast(t('ai.noUsage'));
@@ -4622,6 +4163,25 @@ function onInput(e) {
 function onSelectChange(el) {
   if (!el || !el.dataset) return false;
   const act = el.dataset.act;
+  if (act === 'ai-provider') {
+    const p = AI_PROVIDERS[el.value] ? el.value : 'ollama';
+    S.aiProvider = p;
+    const info = AI_PROVIDERS[p];
+    if (p !== 'ollama') {
+      const knownBases = Object.values(AI_PROVIDERS).map((x) => x.baseUrl).filter(Boolean);
+      const curBase = String(S.api.baseUrl || '').trim();
+      const keepBase = curBase && !knownBases.includes(curBase);
+      S.api = {
+        baseUrl: keepBase ? curBase : info.baseUrl,
+        model: info.model || S.api.model || '',
+        apiKey: S.api.apiKey || '',
+      };
+    }
+    addAudit(S, 'ai', `Provider switched to ${info.label}`);
+    saveState(S);
+    render();
+    return true;
+  }
   if (act === 'ai-model') {
     const model = String(el.value || '').trim();
     if (!model) return true;
@@ -4968,3 +4528,450 @@ async function boot() {
 }
 
 boot();
+
+// ---------------------------------------------------------------------------
+// Skills tab: offline library of all installed skills + creator shortcuts
+// ---------------------------------------------------------------------------
+const SKILLS = { loading: null, data: null, byId: {}, bodies: {}, bodyBusy: {}, bodyErr: {} };
+
+async function loadSkillsIndex() {
+  if (SKILLS.data) return SKILLS.data;
+  if (SKILLS.loading) return SKILLS.loading;
+  SKILLS.loading = (async () => {
+    try {
+      const r = await fetch('skills/index.json');
+      if (!r.ok) throw new Error('http ' + r.status);
+      const d = await r.json();
+      SKILLS.data = d;
+      (d.skills || []).forEach((s) => {
+        SKILLS.byId[s.id] = s;
+      });
+    } catch (e) {
+      console.warn('[sarathi] skills index failed', e);
+      SKILLS.data = { count: 0, cats: [], featured: [], skills: [] };
+    }
+    SKILLS.loading = null;
+    return SKILLS.data;
+  })();
+  return SKILLS.loading;
+}
+
+function skillById(id) {
+  return SKILLS.byId[id] || null;
+}
+
+function skillCatInfo(catId) {
+  const cats = (SKILLS.data && SKILLS.data.cats) || [];
+  const found = cats.find((c) => c.id === catId);
+  return found || { id: catId || 'other', label: 'Other', icon: '🧩' };
+}
+
+function skillPrompt(skill) {
+  if (!skill) return '';
+  const feats = (SKILLS.data && SKILLS.data.featured) || [];
+  const f = feats.find((x) => x.id === skill.id);
+  if (f && f.prompt) return f.prompt;
+  return 'Follow the "' + skill.name + '" skill and do this task: ';
+}
+
+function stripFrontmatter(text) {
+  const s = String(text || '');
+  if (!s.startsWith('---')) return s;
+  const m = s.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
+  return m ? s.slice(m[0].length) : s;
+}
+
+// ------------------------------------------------------------------ markdown (safe, small)
+
+function mdInline(s) {
+  let x = esc(String(s || ''));
+  x = x.replace(/`([^`]+)`/g, '<code class="ss-md-code">$1</code>');
+  x = x.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  x = x.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  x = x.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<em>$2</em>');
+  x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_m, label, href) {
+    if (/^(https?:|mailto:)/i.test(href)) {
+      return '<a href="' + href + '" target="_blank" rel="noopener">' + label + '</a>';
+    }
+    return label;
+  });
+  return x;
+}
+
+function mdToHtml(src) {
+  const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
+  let para = [];
+  function flushPara() {
+    if (para.length) {
+      out.push('<p>' + para.map(mdInline).join('<br>') + '</p>');
+      para = [];
+    }
+  }
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^\s*```/.test(ln)) {
+      flushPara();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        code.push(lines[i]);
+        i++;
+      }
+      i++;
+      out.push('<pre class="ss-md-pre"><code>' + esc(code.join('\n')) + '</code></pre>');
+      continue;
+    }
+    if (/^\s*$/.test(ln)) {
+      flushPara();
+      i++;
+      continue;
+    }
+    let m = ln.match(/^(#{1,4})\s+(.*)$/);
+    if (m) {
+      flushPara();
+      const lv = m[1].length;
+      out.push('<h' + (lv + 1) + ' class="ss-md-h ss-md-h' + lv + '">' + mdInline(m[2].replace(/\s+#+\s*$/, '')) + '</h' + (lv + 1) + '>');
+      i++;
+      continue;
+    }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(ln)) {
+      flushPara();
+      out.push('<hr class="ss-md-hr">');
+      i++;
+      continue;
+    }
+    if (/^\s*\|/.test(ln) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      flushPara();
+      const splitRow = (r) =>
+        r
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+      const head = splitRow(ln);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        rows.push(splitRow(lines[i]));
+        i++;
+      }
+      out.push(
+        '<div class="ss-md-tablewrap"><table class="ss-md-table"><thead><tr>' +
+          head.map((c) => '<th>' + mdInline(c) + '</th>').join('') +
+          '</tr></thead><tbody>' +
+          rows.map((r) => '<tr>' + r.map((c) => '<td>' + mdInline(c) + '</td>').join('') + '</tr>').join('') +
+          '</tbody></table></div>',
+      );
+      continue;
+    }
+    if (/^\s*>\s?/.test(ln)) {
+      flushPara();
+      const q = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        q.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      out.push('<blockquote class="ss-md-q">' + q.map(mdInline).join('<br>') + '</blockquote>');
+      continue;
+    }
+    m = ln.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+    if (m) {
+      flushPara();
+      const ordered = /\d/.test(m[1]);
+      const items = [];
+      while (i < lines.length) {
+        const mm = lines[i].match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+        if (!mm) break;
+        let txt = mm[2];
+        i++;
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+          txt += ' ' + lines[i].trim();
+          i++;
+        }
+        items.push('<li>' + mdInline(txt) + '</li>');
+      }
+      out.push((ordered ? '<ol' : '<ul') + ' class="ss-md-list">' + items.join('') + (ordered ? '</ol>' : '</ul>'));
+      continue;
+    }
+    para.push(ln.trim());
+    i++;
+  }
+  flushPara();
+  return out.join('');
+}
+
+// ------------------------------------------------------------------ list + view
+
+function skillsFiltered() {
+  const data = SKILLS.data || { skills: [] };
+  const all = data.skills || [];
+  const q = String(ui.skillQuery || '').trim().toLowerCase();
+  const cat = ui.skillCat || 'all';
+  if (!q && cat === 'all') return all;
+  const terms = q.split(/\s+/).filter(Boolean);
+  return all.filter((s) => {
+    if (cat !== 'all' && s.cat !== cat) return false;
+    if (!terms.length) return true;
+    const hay = (s.name + ' ' + s.desc + ' ' + s.id + ' ' + s.src).toLowerCase();
+    return terms.every((w) => hay.includes(w));
+  });
+}
+
+function skillCardHTML(s) {
+  const cat = skillCatInfo(s.cat);
+  return (
+    '<div class="ss-rowitem clickable ss-skill-row" data-act="skill-open" data-id="' + esc(s.id) + '">' +
+    '<span class="ico">' + cat.icon + '</span>' +
+    '<div class="ss-grow"><div class="ss-rowitem-title ss-ellipsis">' + esc(s.name) + '</div>' +
+    '<div class="ss-rowitem-sub ss-skill-desc">' + esc(s.desc) + '</div>' +
+    '<div class="ss-skill-meta"><span class="ss-badge">' + esc(s.src) + '</span><span class="ss-skill-cat">' + esc(cat.label) + '</span></div>' +
+    '</div><span class="chev">›</span></div>'
+  );
+}
+
+function skillsListHTML() {
+  const list = skillsFiltered();
+  const limit = ui.skillLimit || 50;
+  const shown = list.slice(0, limit);
+  let html = shown.map(skillCardHTML).join('');
+  if (list.length > limit) {
+    html +=
+      '<div class="ss-row" style="justify-content:center;margin-top:8px">' +
+      '<button class="ss-btn sm tonal" data-act="skill-more">' + esc(t('skills.more')) + ' (+' + Math.min(60, list.length - limit) + ')</button></div>';
+  }
+  if (!list.length) {
+    html = '<div class="ss-empty"><span class="big">🔍</span>' + esc(t('skills.empty')) + '</div>';
+  }
+  return html;
+}
+
+function skillCountText() {
+  const total = (SKILLS.data && SKILLS.data.count) || 0;
+  const n = skillsFiltered().length;
+  return n === total ? t('skills.count', { n }) : t('skills.countFiltered', { n, total });
+}
+
+function refreshSkillList() {
+  const list = document.getElementById('skillList');
+  const cnt = document.getElementById('skillCount');
+  if (cnt) cnt.textContent = skillCountText();
+  if (list) list.innerHTML = skillsListHTML();
+  const feat = document.getElementById('skillFeatured');
+  if (feat) {
+    const searching = !!(ui.skillQuery && ui.skillQuery.trim());
+    feat.hidden = searching || (ui.skillCat || 'all') !== 'all';
+  }
+}
+
+function skillFeaturedHTML() {
+  const feats = (SKILLS.data && SKILLS.data.featured) || [];
+  if (!feats.length) return '';
+  const cards = feats
+    .map((f) => {
+      const s = skillById(f.id) || { id: f.id, name: f.id, desc: '' };
+      return (
+        '<div class="ss-feat">' +
+        '<button class="ss-feat-main" data-act="skill-open" data-id="' + esc(f.id) + '">' +
+        '<span class="ss-feat-ico" aria-hidden="true">' + f.icon + '</span>' +
+        '<span class="ss-feat-txt"><b>' + esc(s.name) + '</b><small>' + esc(s.desc) + '</small></span>' +
+        '</button>' +
+        '<div class="ss-feat-actions">' +
+        '<button class="ss-btn sm tonal" data-act="skill-copy-prompt" data-id="' + esc(f.id) + '">📋 ' + esc(t('skills.copyPrompt')) + '</button>' +
+        '<button class="ss-btn sm outline" data-act="skill-ask-ai" data-id="' + esc(f.id) + '">🤖 ' + esc(t('skills.ai')) + '</button>' +
+        '</div></div>'
+      );
+    })
+    .join('');
+  return (
+    '<section class="ss-card tint" id="skillFeatured">' +
+    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">⭐</span>' + esc(t('skills.featured')) + '</h3>' +
+    '<span class="ss-badge scheduled">' + feats.length + '</span></div>' +
+    '<p class="ss-sub">' + esc(t('skills.featuredSub')) + '</p>' +
+    '<div class="ss-featgrid">' + cards + '</div></section>'
+  );
+}
+
+function skillsViewHTML() {
+  if (!SKILLS.data) {
+    loadSkillsIndex().then(() => {
+      if (route.tab === 'skills' && !ui.modal) render();
+    });
+    return '<div class="ss-card"><div class="ss-empty"><span class="big">⏳</span>' + esc(t('skills.loading')) + '</div></div>';
+  }
+  const cats = SKILLS.data.cats || [];
+  const active = ui.skillCat || 'all';
+  if (active !== 'all' && !cats.some((c) => c.id === active)) ui.skillCat = 'all';
+  const act = ui.skillCat || 'all';
+  const total = SKILLS.data.count || 0;
+
+  const searchCard =
+    '<section class="ss-card">' +
+    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🧩</span>' + esc(t('skills.library')) + '</h3>' +
+    '<span class="ss-badge ok">' + total + '</span></div>' +
+    '<div class="ss-field"><input class="ss-input" type="search" data-skill="query" value="' + esc(ui.skillQuery || '') + '" placeholder="' + esc(t('skills.searchPh')) + '" autocapitalize="off" autocomplete="off" /></div>' +
+    '<div class="ss-chips" style="margin-top:8px">' +
+    '<button class="ss-chip ' + (act === 'all' ? 'is-active' : '') + '" data-act="skill-cat" data-v="all">' + esc(t('skills.all')) + ' <span class="cnt">' + total + '</span></button>' +
+    cats
+      .map(
+        (c) =>
+          '<button class="ss-chip ' + (act === c.id ? 'is-active' : '') + '" data-act="skill-cat" data-v="' + esc(c.id) + '">' +
+          c.icon + ' ' + esc(c.label) + ' <span class="cnt">' + c.count + '</span></button>',
+      )
+      .join('') +
+    '</div>' +
+    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('skills.offlineNote')) + '</p>' +
+    '</section>';
+
+  const featured = skillFeaturedHTML();
+
+  const listCard =
+    '<div class="ss-section-title" id="skillCount">' + esc(skillCountText()) + '</div>' +
+    '<section class="ss-card ss-skill-list" id="skillList">' + skillsListHTML() + '</section>';
+
+  return searchCard + featured + listCard;
+}
+
+function skillDetailHTML() {
+  const m = ui.modal;
+  const s = m ? skillById(m.id) : null;
+  if (!s) return '';
+  const cat = skillCatInfo(s.cat);
+  const body = SKILLS.bodies[s.id];
+  const kb = Math.max(1, Math.round((s.size || 0) / 1024));
+  const bodyHTML =
+    body != null
+      ? '<div class="ss-md">' + mdToHtml(stripFrontmatter(body)) + '</div>'
+      : SKILLS.bodyErr[s.id]
+        ? '<div class="ss-empty"><span class="big">⚠️</span>' + esc(t('skills.bodyErr')) + '</div>'
+        : '<div class="ss-empty"><span class="big">⏳</span>' + esc(t('skills.loading')) + '</div>';
+
+  const info =
+    '<section class="ss-card tint">' +
+    '<p class="ss-sub" style="margin-top:0">' + esc(s.desc) + '</p>' +
+    '<div class="ss-row" style="flex-wrap:wrap;gap:6px">' +
+    '<span class="ss-badge">' + esc(s.src) + '</span>' +
+    '<span class="ss-badge scheduled">' + cat.icon + ' ' + esc(cat.label) + '</span>' +
+    '<span class="ss-badge">' + kb + ' KB</span>' +
+    '</div>' +
+    '<div class="ss-row" style="margin-top:10px;flex-wrap:wrap;gap:6px">' +
+    '<button class="ss-btn sm tonal" data-act="skill-copy-prompt" data-id="' + esc(s.id) + '">📋 ' + esc(t('skills.copyPrompt')) + '</button>' +
+    '<button class="ss-btn sm" data-act="skill-ask-ai" data-id="' + esc(s.id) + '">🤖 ' + esc(t('skills.askAi')) + '</button>' +
+    '<button class="ss-btn sm outline" data-act="skill-copy-body" data-id="' + esc(s.id) + '">📄 ' + esc(t('skills.copyBody')) + '</button>' +
+    '</div></section>';
+
+  return (
+    '<div class="ss-skillpage">' +
+    '<div class="ss-skill-head">' +
+    '<button class="ss-appbar-back" data-act="skill-close" aria-label="' + esc(t('common.back')) + '">‹</button>' +
+    '<div class="ss-grow"><h2 class="ss-skill-title">' + esc(s.name) + '</h2>' +
+    '<div class="ss-small ss-muted">' + esc(t('skills.detailSub')) + '</div></div>' +
+    '<button class="ss-sheet-x" data-act="skill-close" aria-label="' + esc(t('common.close')) + '">✕</button>' +
+    '</div>' +
+    '<div class="ss-skill-body" id="skillBody">' +
+    info +
+    '<section class="ss-card">' +
+    '<div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📘</span>' + esc(t('skills.instructions')) + '</h3></div>' +
+    bodyHTML +
+    '</section>' +
+    '</div></div>'
+  );
+}
+
+async function loadSkillBody(id) {
+  if (SKILLS.bodies[id] != null) return SKILLS.bodies[id];
+  if (SKILLS.bodyBusy[id]) return null;
+  SKILLS.bodyBusy[id] = true;
+  try {
+    const r = await fetch('skills/b/' + encodeURIComponent(id) + '.md');
+    if (!r.ok) throw new Error('http ' + r.status);
+    SKILLS.bodies[id] = await r.text();
+  } catch (e) {
+    console.warn('[sarathi] skill body failed', id, e);
+    SKILLS.bodyErr[id] = true;
+  }
+  SKILLS.bodyBusy[id] = false;
+  return SKILLS.bodies[id] != null ? SKILLS.bodies[id] : null;
+}
+
+async function handleSkillsAction(act, id, v) {
+  switch (act) {
+    case 'skill-cat': {
+      ui.skillCat = v || 'all';
+      ui.skillLimit = 50;
+      render();
+      return true;
+    }
+    case 'skill-more': {
+      ui.skillLimit = (ui.skillLimit || 50) + 60;
+      refreshSkillList();
+      return true;
+    }
+    case 'skill-open': {
+      const s = skillById(id);
+      if (!s) {
+        toast(t('common.error'));
+        return true;
+      }
+      ui.modal = { kind: 'skill', id };
+      render();
+      if (SKILLS.bodies[id] == null && !SKILLS.bodyErr[id]) {
+        loadSkillBody(id).then((body) => {
+          const el = document.getElementById('skillBody');
+          if (ui.modal && ui.modal.kind === 'skill' && ui.modal.id === id && el) {
+            const sec = el.querySelector('.ss-card:last-child');
+            if (sec) {
+              const holder = sec.querySelector('.ss-md, .ss-empty');
+              if (holder) {
+                holder.outerHTML =
+                  body != null
+                    ? '<div class="ss-md">' + mdToHtml(stripFrontmatter(body)) + '</div>'
+                    : '<div class="ss-empty"><span class="big">⚠️</span>' + esc(t('skills.bodyErr')) + '</div>';
+              }
+            }
+          }
+        });
+      }
+      return true;
+    }
+    case 'skill-close': {
+      ui.modal = null;
+      render();
+      return true;
+    }
+    case 'skill-copy-prompt': {
+      const s = skillById(id);
+      if (!s) return true;
+      await copyText(skillPrompt(s), 'skills.copied');
+      return true;
+    }
+    case 'skill-copy-body': {
+      const s = skillById(id);
+      if (!s) return true;
+      let body = SKILLS.bodies[id];
+      if (body == null) body = await loadSkillBody(id);
+      if (body == null) {
+        toast(t('skills.bodyErr'));
+        return true;
+      }
+      await copyText(body, 'skills.copied');
+      return true;
+    }
+    case 'skill-ask-ai': {
+      const s = skillById(id);
+      if (!s) return true;
+      S.ai = S.ai || {};
+      S.ai.draft = skillPrompt(s);
+      saveState(S);
+      ui.modal = null;
+      route.sub = null;
+      route.tab = 'ai';
+      render();
+      toast(t('skills.sentAi'));
+      return true;
+    }
+  }
+  return false;
+}

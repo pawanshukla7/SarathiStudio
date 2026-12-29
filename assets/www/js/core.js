@@ -2,8 +2,61 @@
 // No UI code in this file: it must run in the invisible background page too.
 
 export const KEY = 'sarathi.v1';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const ALERT_CHANNEL = 'sarathi-alerts';
+
+export const AI_PROVIDERS = {
+  ollama: {
+    label: 'Ollama (Local)',
+    baseUrl: 'http://127.0.0.1:11434',
+    model: 'llama3.2:1b',
+    needsKey: false,
+  },
+  openai: {
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    needsKey: true,
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'openai/gpt-4o-mini',
+    needsKey: true,
+  },
+  groq: {
+    label: 'Groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    needsKey: true,
+  },
+  gemini: {
+    label: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.0-flash',
+    needsKey: true,
+  },
+  anthropic: {
+    label: 'Anthropic Claude',
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-3-5-haiku-latest',
+    needsKey: true,
+  },
+  custom: {
+    label: 'Custom / Local API',
+    baseUrl: '',
+    model: '',
+    needsKey: false,
+  },
+};
+
+export const OLLAMA_QUICK_MODELS = [
+  'llama3.2:1b',
+  'qwen2.5:0.5b',
+  'gemma2:2b',
+  'phi3:mini',
+  'tinyllama',
+];
 
 export const BUILTIN_PROMPTS = [
   {
@@ -94,6 +147,8 @@ export function defaultState() {
       githubToken: '',
     },
     githubLast: null,
+    aiProvider: 'ollama',
+    api: { baseUrl: '', apiKey: '', model: '' },
     activeModel: '',
     ollamaUrl: 'http://127.0.0.1:11434',
     ollamaModels: [],
@@ -127,6 +182,8 @@ export function normalizeState(raw) {
   s.macros = arr(raw.macros);
   s.usage = arr(raw.usage);
   s.audit = arr(raw.audit);
+  s.api = { ...d.api, ...(raw.api && typeof raw.api === 'object' ? raw.api : {}) };
+  if (!AI_PROVIDERS[s.aiProvider]) s.aiProvider = d.aiProvider;
   s.ollamaModels = arr(raw.ollamaModels);
   if (typeof s.ollamaUrl !== 'string' || !/^https?:\/\//i.test(s.ollamaUrl)) s.ollamaUrl = d.ollamaUrl;
   if (s.settings.lang !== 'en' && s.settings.lang !== 'hi') s.settings.lang = 'hi';
@@ -704,6 +761,275 @@ export async function askOllama(state, prompt, { task = 'Quick chat', model = nu
   return { text, usage };
 }
 
+// ---------- unified AI engine (Ollama local + saved API) ----------
+
+export function aiProviderInfo(state) {
+  return AI_PROVIDERS[state?.aiProvider] || AI_PROVIDERS.ollama;
+}
+
+export function aiReady(state) {
+  const p = state?.aiProvider || 'ollama';
+  if (p === 'ollama') {
+    return !!(state.activeModel || (Array.isArray(state.ollamaModels) && state.ollamaModels[0]));
+  }
+  const info = AI_PROVIDERS[p] || AI_PROVIDERS.custom;
+  const base = String(state.api?.baseUrl || info.baseUrl || '').trim();
+  const model = String(state.api?.model || '').trim();
+  if (!/^https?:\/\/[^\s/]+/i.test(base) || !model) return false;
+  return !info.needsKey || !!String(state.api?.apiKey || '').trim();
+}
+
+export function aiLabel(state) {
+  if (!aiReady(state)) return '';
+  if ((state.aiProvider || 'ollama') === 'ollama') {
+    return state.activeModel || state.ollamaModels[0] || '';
+  }
+  return `${aiProviderInfo(state).label} · ${state.api.model}`;
+}
+
+function isLocalHost(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+  } catch (e) {
+    return false;
+  }
+}
+
+async function aiRequest(state, url, init, timeoutMs = 120000) {
+  if (isLocalHost(url) && !(await ensurePermission('localhost'))) {
+    throw noPermError('Localhost permission not granted');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = (await res.text()).slice(0, 180);
+      } catch (e) {
+        /* ignore */
+      }
+      throw new Error(`AI HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    }
+    return await res.json();
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('AI request timed out');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function askCloudAI(state, prompt, { task = 'Quick chat', test = false } = {}) {
+  const provider = state.aiProvider || 'ollama';
+  const info = AI_PROVIDERS[provider] || AI_PROVIDERS.custom;
+  const base = String(state.api?.baseUrl || info.baseUrl || '').trim().replace(/\/+$/, '');
+  const model = String(state.api?.model || info.model || '').trim();
+  const key = String(state.api?.apiKey || '').trim();
+  if (!/^https?:\/\/[^\s/]+/i.test(base)) throw new Error('API base URL is not set');
+  if (!model) throw new Error('API model is not set');
+  if (info.needsKey && !key) throw new Error('API key is not saved');
+
+  let data;
+  let text = '';
+  let tokensIn = estimateTokens(prompt);
+  let tokensOut = 0;
+
+  if (provider === 'gemini') {
+    data = await aiRequest(
+      state,
+      `${base}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.6, maxOutputTokens: 1024 },
+        }),
+      },
+    );
+    text = ((data.candidates || [])[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+    tokensIn = Number(data.usageMetadata?.promptTokenCount) || tokensIn;
+    tokensOut = Number(data.usageMetadata?.candidatesTokenCount) || 0;
+  } else if (provider === 'anthropic') {
+    data = await aiRequest(
+      state,
+      `${base}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': key,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 1024,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      },
+    );
+    text = (data.content || []).map((b) => b.text || '').join('').trim();
+    tokensIn = Number(data.usage?.input_tokens) || tokensIn;
+    tokensOut = Number(data.usage?.output_tokens) || 0;
+  } else {
+    data = await aiRequest(
+      state,
+      `${base}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(key ? { Authorization: `Bearer ${key}` } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.6,
+          max_tokens: 1024,
+        }),
+      },
+    );
+    text = String(data.choices?.[0]?.message?.content || '').trim();
+    tokensIn = Number(data.usage?.prompt_tokens) || tokensIn;
+    tokensOut = Number(data.usage?.completion_tokens) || 0;
+  }
+
+  if (!text) throw new Error('Empty response from AI API');
+  const label = `${info.label} · ${model}`;
+  if (!test) {
+    const usage = {
+      id: uid('use'),
+      ts: Date.now(),
+      task,
+      model: label,
+      tokensIn,
+      tokensOut: tokensOut || estimateTokens(text),
+      cost: 0,
+    };
+    state.usage.push(usage);
+    if (state.usage.length > 200) state.usage.splice(0, state.usage.length - 200);
+    addAudit(state, 'ai', `AI task: ${task} · ${label} · ${usage.tokensIn + usage.tokensOut} tokens`);
+    saveState(state);
+  }
+  return { text, usage: { model: label, tokensIn, tokensOut } };
+}
+
+export async function askAI(state, prompt, opts = {}) {
+  if ((state.aiProvider || 'ollama') === 'ollama') return askOllama(state, prompt, opts);
+  return askCloudAI(state, prompt, opts);
+}
+
+export async function testAI(state) {
+  return askAI(state, 'Reply with exactly: OK', { task: 'Test', test: true });
+}
+
+export async function pullOllamaModel(state, model, onProgress) {
+  const name = String(model || '').trim();
+  if (!name) throw new Error('Model name required');
+  if (!(await ensurePermission('localhost'))) throw noPermError('Localhost permission not granted');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 600000);
+  try {
+    const res = await fetch(ollamaBase(state) + '/api/pull', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, stream: true }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = (await res.text()).slice(0, 180);
+      } catch (e) {
+        /* ignore */
+      }
+      throw new Error(`Ollama HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    }
+    let status = '';
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let row;
+          try {
+            row = JSON.parse(line);
+          } catch (e) {
+            continue;
+          }
+          if (row.error) throw new Error(row.error);
+          if (row.status) {
+            status = row.status;
+            if (typeof onProgress === 'function') onProgress(row);
+          }
+        }
+      }
+    } else {
+      const data = await res.json();
+      status = data.status || 'success';
+    }
+    state.activeModel = name;
+    await listOllamaModels(state);
+    addAudit(state, 'ai', `Ollama model pulled: ${name}`);
+    saveState(state);
+    return { model: name, status: status || 'success' };
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('Model download timed out');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function detectLocalServers(state) {
+  if (!(await ensurePermission('localhost'))) throw noPermError('Localhost permission not granted');
+  const candidates = [
+    { type: 'ollama', baseUrl: String(state.ollamaUrl || '').trim(), path: '/api/tags' },
+    { type: 'ollama', baseUrl: 'http://127.0.0.1:11434', path: '/api/tags' },
+    { type: 'custom', baseUrl: 'http://127.0.0.1:8080/v1', path: '/models' },
+    { type: 'custom', baseUrl: 'http://127.0.0.1:1234/v1', path: '/models' },
+    { type: 'custom', baseUrl: 'http://127.0.0.1:8081/v1', path: '/models' },
+  ];
+  const seen = new Set();
+  for (const c of candidates) {
+    if (!/^https?:\/\/[^\s/]+/i.test(c.baseUrl) || seen.has(c.baseUrl)) continue;
+    seen.add(c.baseUrl);
+    try {
+      const data = await aiRequest(state, c.baseUrl.replace(/\/+$/, '') + c.path, { method: 'GET' }, 2500);
+      if (c.type === 'ollama') {
+        state.ollamaUrl = c.baseUrl.replace(/\/+$/, '');
+        state.aiProvider = 'ollama';
+        const models = await listOllamaModels(state);
+        return { type: 'ollama', baseUrl: state.ollamaUrl, label: 'Ollama', models };
+      }
+      const first = (data.data || data.models || [])[0];
+      const model = first && (first.id || first.name || first.model);
+      if (model) {
+        state.aiProvider = 'custom';
+        state.api = { ...state.api, baseUrl: c.baseUrl.replace(/\/+$/, ''), model, apiKey: '' };
+        saveState(state);
+        return { type: 'custom', baseUrl: state.api.baseUrl, label: 'Local API', models: [model] };
+      }
+    } catch (e) {
+      /* try next endpoint */
+    }
+  }
+  return null;
+}
+
 // ---------- macros / automation ----------
 
 export const MACRO_STEP_TYPES = ['notify', 'create_draft', 'approve', 'run_scheduler', 'fetch_rss', 'ai_chat', 'log'];
@@ -744,7 +1070,7 @@ export async function runMacro(state, macro) {
         const r = await runScheduler(state, { source: 'macro' });
         results.push({ type: step.type, ok: true, result: r });
       } else if (step.type === 'ai_chat') {
-        const r = await askOllama(state, step.param || 'आज के एक संतुलित समाचार विषय पर दो लाइन की भूमिका लिखें।', {
+        const r = await askAI(state, step.param || 'आज के एक संतुलित समाचार विषय पर दो लाइन की भूमिका लिखें।', {
           task: 'Macro AI',
         });
         state.ai.lastResponse = r.text;
