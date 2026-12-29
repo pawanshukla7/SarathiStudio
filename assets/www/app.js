@@ -19,6 +19,7 @@ const TABS = [
   ['queue', 'nav.queue', '📅'],
   ['ai', 'nav.ai', '🧠'],
   ['skills', 'nav.skills', '🧩'],
+  ['browser', 'nav.browser', '🌐'],
   ['more', 'nav.more', '⚙️'],
 ];
 
@@ -178,6 +179,8 @@ const ui = {
   skillQuery: '',
   skillCat: 'all',
   skillLimit: 50,
+  browserUrl: '',
+  browserState: null,
   lastRouteKey: '__init__',
 };
 
@@ -602,6 +605,7 @@ function renderAppbar() {
       queue: ['queue.title', 'queue.sub'],
       ai: ['ai.title', 'ai.sub'],
       skills: ['skills.title', 'skills.sub'],
+      browser: ['browser.title', 'browser.sub'],
       more: ['more.title', 'more.sub'],
     };
     const pair = map[route.tab] || map.home;
@@ -658,6 +662,7 @@ function renderView() {
   else if (route.tab === 'queue') html = queueViewHTML();
   else if (route.tab === 'ai') html = aiViewHTML();
   else if (route.tab === 'skills') html = skillsViewHTML();
+  else if (route.tab === 'browser') html = browserViewHTML();
   else if (route.tab === 'more') html = moreViewHTML();
   else html = homeViewHTML();
   view.innerHTML = html;
@@ -1711,7 +1716,7 @@ function moreViewHTML() {
 
   const about =
     '<section class="ss-card tint"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">🪶</span>' + esc(t('more.about')) + '</h3>' +
-    '<span class="ss-badge scheduled">v1.1.0</span></div>' +
+    '<span class="ss-badge scheduled">v1.2.0</span></div>' +
     '<p class="ss-sub">' + esc(t('more.aboutSub')) + '</p>' +
     '<p class="ss-hint" style="margin:0">' + esc(t('settings.aboutText')) + '</p></section>';
 
@@ -1931,6 +1936,188 @@ function safetySubHTML() {
 
 function safetyViewHTML() {
   return safetySubHTML();
+}
+
+// ---------------------------------------------------------------------------
+// Integrations
+// ---------------------------------------------------------------------------
+function integrationsViewHTML() {
+  const demo = !!S.settings.demoPublish;
+  const platRows = PLATFORMS.map(([id, key]) => {
+    const ico = id === 'facebook' ? '📘' : id === 'instagram' ? '📸' : '▶️';
+    return (
+      '<div class="ss-rowitem"><span class="ico">' + ico + '</span><div class="ss-grow">' +
+      '<div class="ss-rowitem-title">' + esc(t(key)) + '</div>' +
+      '<div class="ss-rowitem-sub">' + esc(demo ? t('int.platformDemo') : t('int.platformNeedOAuth')) + '</div></div>' +
+      '<span class="ss-badge ' + (demo ? 'scheduled' : 'pending_approval') + '">' + esc(demo ? t('int.platformDemo') : t('int.platformNeedOAuth')) + '</span></div>'
+    );
+  }).join('');
+  const platforms =
+    '<section class="ss-card tint"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📲</span>' + esc(t('int.platforms')) + '</h3></div>' +
+    '<p class="ss-sub">' + esc(t('int.platformsSub')) + '</p>' + platRows +
+    '<div class="ss-split" style="margin-top:8px"><div><div class="ss-strong" style="font-size:13px">' + esc(t('int.demoToggle')) + '</div>' +
+    '<div class="ss-hint">' + esc(t('int.demoToggleSub')) + '</div></div>' +
+    '<button class="ss-switch ' + (demo ? 'on' : '') + '" data-act="toggle-setting" data-v="demoPublish" role="switch" aria-checked="' + demo + '"></button></div>' +
+    '<div class="ss-banner" style="margin-top:10px">' + esc(t('int.platformNote')) + '</div>' +
+    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.setupChecklist')) + '</div>' +
+    '<div class="ss-col" style="gap:6px;margin-top:6px">' +
+    [['int.oauthFb', '📘'], ['int.oauthIg', '📸'], ['int.oauthYt', '▶️'], ['int.oauthSecurity', '🔐']].map(([k, e]) =>
+      '<div class="ss-small ss-muted" style="line-height:1.5">' + e + ' ' + esc(t(k)) + '</div>').join('') +
+    '</div>' +
+    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.oauthTitle')) + '</div>' +
+    '<p class="ss-hint" style="margin:4px 0 0">' + esc(t('int.phasesNote')) + '</p></section>';
+
+  const feeds = S.feeds.map((f) => {
+    return (
+      '<div class="ss-rowitem"><span class="ico">📡</span><div class="ss-grow">' +
+      '<div class="ss-rowitem-title ss-ellipsis">' + esc(f.name) + '</div>' +
+      '<div class="ss-rowitem-sub ss-ellipsis">' + esc(f.url) + '</div>' +
+      '<div class="ss-rowitem-sub">' + esc((f.lastFetchedAt ? '✓ ' + fmtDT(f.lastFetchedAt) : '—') + (f.lastError ? ' · ⚠️ ' + f.lastError : '')) + '</div></div>' +
+      '<button class="ss-btn sm danger-soft" data-act="feed-remove" data-id="' + esc(f.id) + '" aria-label="' + esc(t('common.remove')) + '">✕</button></div>'
+    );
+  }).join('');
+
+  const items = S.feedItems.slice(0, 12).map((it) => {
+    return (
+      '<div class="ss-rowitem"><span class="ico">📰</span><div class="ss-grow">' +
+      '<div class="ss-rowitem-title" style="font-size:13px">' + esc(it.title) + '</div>' +
+      '<div class="ss-rowitem-sub">' + esc(it.feedName + ' · ' + fmtDT(it.publishedAt || it.fetchedAt)) + '</div>' +
+      '<div class="ss-row" style="gap:6px;margin-top:6px">' +
+      '<button class="ss-btn sm tonal" data-act="item-draft" data-id="' + esc(it.id) + '">✏️ ' + esc(t('int.createDraft')) + '</button>' +
+      (it.link ? '<button class="ss-btn sm outline" data-act="item-open" data-id="' + esc(it.id) + '">🔗 ' + esc(t('common.open')) + '</button>' : '') +
+      '</div></div></div>'
+    );
+  }).join('');
+
+  const rss =
+    '<section class="ss-card"><div class="ss-card-h"><h3 class="ss-card-title"><span class="ss-emoji">📡</span>' + esc(t('int.rss')) + '</h3></div>' +
+    '<p class="ss-sub">' + esc(t('int.rssSub')) + '</p>' +
+    '<div class="ss-field"><label>' + esc(t('int.feedName')) + '</label><input class="ss-input" data-ui="rssName" value="' + esc(ui.rssName) + '" placeholder="' + esc(t('int.feedNamePh')) + '" /></div>' +
+    '<div class="ss-field" style="margin-top:8px"><label>' + esc(t('int.feedUrl')) + '</label><input class="ss-input" data-ui="rssUrl" value="' + esc(ui.rssUrl) + '" placeholder="https://example.com/feed.xml" inputmode="url" autocapitalize="off" /></div>' +
+    '<div class="ss-row" style="margin-top:10px">' +
+    '<button class="ss-btn sm" data-act="feed-add">＋ ' + esc(t('int.addFeed')) + '</button>' +
+    '<button class="ss-btn sm tonal" data-act="rss-fetch"' + (ui.rssBusy ? ' disabled' : '') + '>' + (ui.rssBusy ? '⏳ ' + esc(t('int.fetching')) : '🔄 ' + esc(t('int.fetch'))) + '</button>' +
+    '<button class="ss-btn sm tonal" data-act="rss-digest">📨 ' + esc(t('int.digest')) + '</button>' +
+    '</div>' +
+    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.feedName')) + ' · ' + S.feeds.length + '</div>' +
+    (S.feeds.length ? feeds : '<div class="ss-empty">' + esc(t('int.noFeeds')) + '</div>') +
+    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.latestItems')) + '</div>' +
+    (S.feedItems.length ? items : '<div class="ss-empty"><span class="big">📰</span>' + esc(t('int.noItems')) + '</div>') +
+    '</section>';
+
+  const gl = S.githubLast;
+  const gh =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">🐙</span>' + esc(t('int.github')) + '</h3>' +
+    '<p class="ss-sub">' + esc(t('int.githubSub')) + '</p>' +
+    '<div class="ss-field"><label>' + esc(t('int.repo')) + '</label><input class="ss-input" data-ui="repoInput" value="' + esc(ui.repoInput) + '" placeholder="' + esc(t('int.repoPh')) + '" autocapitalize="off" /></div>' +
+    '<button class="ss-btn sm tonal" style="margin-top:9px" data-act="repo-fetch"' + (ui.repoBusy ? ' disabled' : '') + '>' + (ui.repoBusy ? '⏳ ' + esc(t('common.working')) : '🔄 ' + esc(t('int.fetchRepo'))) + '</button>' +
+    (gl
+      ? '<div class="ss-card" style="margin-top:10px;background:var(--ag-surface-container)"><div class="ss-strong">' + esc(gl.full_name || '—') + '</div>' +
+        '<p class="ss-sub" style="margin:4px 0 8px">' + esc(gl.description || '—') + '</p>' +
+        '<div class="ss-row"><span class="ss-badge">⭐ ' + esc(gl.stargazers_count ?? 0) + '</span><span class="ss-badge">🍴 ' + esc(gl.forks_count ?? 0) + '</span>' +
+        (gl.language ? '<span class="ss-badge scheduled">' + esc(gl.language) + '</span>' : '') +
+        (gl.html_url ? '<button class="ss-btn sm outline" data-act="repo-open">🔗 ' + esc(t('common.open')) + '</button>' : '') + '</div></div>'
+      : '') +
+    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('int.repoHint')) + '</p></section>';
+
+  const notion =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📓</span>' + esc(t('int.notion')) + '</h3>' +
+    '<p class="ss-sub">' + esc(t('int.notionSub')) + '</p>' +
+    (S.integrations.notionName ? '<div class="ss-banner teal" style="margin-bottom:8px">✓ ' + esc(t('int.connectedAs', { name: S.integrations.notionName })) + '</div>' : '') +
+    '<div class="ss-field"><label>' + esc(t('int.notionToken')) + '</label><input class="ss-input" type="password" data-model="integrations.notionToken" value="' + esc(S.integrations.notionToken || '') + '" placeholder="' + esc(t('int.notionTokenPh')) + '" autocomplete="off" autocapitalize="off" /></div>' +
+    '<div class="ss-row" style="margin-top:9px">' +
+    '<button class="ss-btn sm tonal" data-act="notion-save">' + esc(t('int.saveToken')) + '</button>' +
+    '<button class="ss-btn sm" data-act="notion-test">' + esc(t('int.testConnection')) + '</button></div></section>';
+
+  const drive =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">☁️</span>' + esc(t('int.drive')) + '</h3>' +
+    '<p class="ss-sub">' + esc(t('int.driveSub')) + '</p>' +
+    (S.integrations.driveName ? '<div class="ss-banner teal" style="margin-bottom:8px">✓ ' + esc(t('int.driveConnected', { name: S.integrations.driveName })) + '</div>' : '') +
+    '<div class="ss-field"><label>' + esc(t('int.driveToken')) + '</label><input class="ss-input" type="password" data-model="integrations.driveToken" value="' + esc(S.integrations.driveToken || '') + '" autocomplete="off" autocapitalize="off" /></div>' +
+    '<div class="ss-row" style="margin-top:9px">' +
+    '<button class="ss-btn sm tonal" data-act="drive-save">' + esc(t('int.saveToken')) + '</button>' +
+    '<button class="ss-btn sm" data-act="drive-test">' + esc(t('int.testDrive')) + '</button></div>' +
+    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('int.driveNote')) + '</p></section>';
+
+  const email =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">✉️</span>' + esc(t('int.email')) + '</h3>' +
+    '<p class="ss-sub">' + esc(t('int.emailSub')) + '</p>' +
+    '<div class="ss-field"><label>' + esc(t('int.recipient')) + '</label><input class="ss-input" type="email" data-model="settings.email" value="' + esc(S.settings.email || '') + '" placeholder="' + esc(t('int.emailPh')) + '" inputmode="email" autocapitalize="off" /></div>' +
+    '<div class="ss-row" style="margin-top:9px">' +
+    '<button class="ss-btn sm" data-act="report-generate">📝 ' + esc(t('int.emailReport')) + '</button>' +
+    '<button class="ss-btn sm tonal" data-act="report-open-email">✉️ ' + esc(t('int.openEmail')) + '</button>' +
+    '<button class="ss-btn sm tonal" data-act="report-share">📤 ' + esc(t('int.shareReport')) + '</button></div>' +
+    '<div class="ss-label" style="margin-top:12px">' + esc(t('int.reportCard')) + '</div>' +
+    (S.lastReport
+      ? '<pre class="ss-pre" style="margin-top:6px">' + esc(S.lastReport) + '</pre>'
+      : '<div class="ss-empty">' + esc(t('int.noReport')) + '</div>') +
+    '</section>';
+
+  return platforms + rss + gh + notion + drive + email;
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+function settingsViewHTML() {
+  const lang =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">🌐</span>' + esc(t('settings.lang')) + '</h3>' +
+    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.langSub')) + '</p>' +
+    '<div class="ss-row">' +
+    '<button class="ss-chip ' + (getLang() === 'hi' ? 'is-active' : '') + '" data-act="set-lang" data-v="hi">हिंदी</button>' +
+    '<button class="ss-chip ' + (getLang() === 'en' ? 'is-active' : '') + '" data-act="set-lang" data-v="en">English</button>' +
+    '</div></section>';
+
+  const toggles =
+    '<section class="ss-card">' +
+    '<div class="ss-split" style="margin-bottom:10px"><div class="ss-grow"><div class="ss-strong" style="font-size:13.5px">🧪 ' + esc(t('settings.demo')) + '</div>' +
+    '<div class="ss-hint">' + esc(t('settings.demoSub')) + '</div></div>' +
+    '<button class="ss-switch ' + (S.settings.demoPublish ? 'on' : '') + '" data-act="toggle-setting" data-v="demoPublish" role="switch" aria-checked="' + !!S.settings.demoPublish + '"></button></div>' +
+    '<div class="ss-split"><div class="ss-grow"><div class="ss-strong" style="font-size:13.5px">🔔 ' + esc(t('settings.failureAlerts')) + '</div>' +
+    '<div class="ss-hint">' + esc(t('settings.failureAlertsSub')) + '</div></div>' +
+    '<button class="ss-switch ' + (S.settings.failureAlerts ? 'on' : '') + '" data-act="toggle-setting" data-v="failureAlerts" role="switch" aria-checked="' + !!S.settings.failureAlerts + '"></button></div>' +
+    '</section>';
+
+  const backup =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">💾</span>' + esc(t('settings.backup')) + '</h3>' +
+    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.backupSub')) + '</p>' +
+    '<div class="ss-row">' +
+    '<button class="ss-btn sm" data-act="backup-export">⬇️ ' + esc(t('settings.export')) + '</button>' +
+    '<button class="ss-btn sm tonal" data-act="backup-share">📤 ' + esc(t('settings.exportShared')) + '</button>' +
+    '<button class="ss-btn sm outline" data-act="backup-import">⬆️ ' + esc(t('settings.import')) + '</button>' +
+    '</div>' +
+    (ui.lastBackupPath ? '<p class="ss-thumb-file" style="margin:8px 0 0">' + esc(ui.lastBackupPath) + '</p>' : '') +
+    '</section>';
+
+  const summary = t('settings.dataSummarySub', {
+    drafts: S.posts.length,
+    prompts: S.prompts.length,
+    macros: S.macros.length,
+    audit: S.audit.length,
+  });
+  const data =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📦</span>' + esc(t('settings.dataSummary')) + '</h3>' +
+    '<p class="ss-sub" style="margin-top:4px">' + esc(summary) + '</p>' +
+    '<div class="ss-row">' +
+    '<button class="ss-btn sm outline" data-act="replay-onboarding">🎓 ' + esc(t('settings.onboarding')) + '</button>' +
+    '<button class="ss-btn sm danger-soft" data-act="reset-all">♻️ ' + esc(t('settings.reset')) + '</button>' +
+    '</div><p class="ss-hint" style="margin:8px 0 0">' + esc(t('settings.resetSub')) + '</p></section>';
+
+  const shortcut =
+    '<section class="ss-card"><h3 class="ss-card-title"><span class="ss-emoji">📌</span>' + esc(t('settings.shortcut')) + '</h3>' +
+    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.shortcutSub')) + '</p>' +
+    '<p class="ss-hint" style="margin:0 0 6px">' + esc(t('more.launcherDesc')) + '</p>' +
+    '<p class="ss-hint" style="margin:0">' + esc(t('more.widgetsDesc')) + '</p></section>';
+
+  const brand =
+    '<section class="ss-card tint"><h3 class="ss-card-title"><span class="ss-emoji">🎨</span>' + esc(t('settings.brand')) + '</h3>' +
+    '<p class="ss-sub" style="margin-top:4px">' + esc(t('settings.brandSub')) + '</p>' +
+    '<div class="ss-row"><span class="ss-badge scheduled">' + esc(t('settings.version')) + '</span>' +
+    '<span class="ss-badge">#0B5E57</span></div>' +
+    '<p class="ss-hint" style="margin:10px 0 0">' + esc(t('settings.aboutText')) + '</p>' +
+    '<p class="ss-hint" style="margin:8px 0 0">' + esc(t('settings.phaseNote')) + '</p></section>';
+
+  return lang + toggles + backup + data + shortcut + brand;
 }
 
 // ---------------------------------------------------------------------------
@@ -2709,6 +2896,7 @@ async function openExternal(url) {
     toast(t('common.error'));
     return false;
   }
+  if (/^https?:\/\//i.test(url) && openInBrowser(url)) return true;
   try {
     await AntiGem.device.openUrl(url);
     return true;
@@ -3067,6 +3255,22 @@ async function handleAction(el) {
       route.sub = null;
       route.queueTab = v || 'pending';
       render();
+      break;
+    }
+    case 'browser-go': {
+      await openInBrowser(String(ui.browserUrl || '').trim());
+      break;
+    }
+    case 'browser-open': {
+      await openInBrowser(v);
+      break;
+    }
+    case 'browser-close': {
+      try {
+        if (window.SarathiBrowser && window.SarathiBrowser.close) window.SarathiBrowser.close();
+      } catch (e) {
+        /* ignore */
+      }
       break;
     }
     case 'qa-new-draft': {
@@ -4381,6 +4585,11 @@ function registerLifecycle() {
       }
     });
 
+    AntiGem.on('browser', (state) => {
+      ui.browserState = state || null;
+      if (state && !state.open && route.tab === 'browser' && !ui.modal) render();
+    });
+
     AntiGem.on('theme', () => {
       if (document.getElementById('thumbCanvas')) scheduleThumbRedraw();
     });
@@ -4974,4 +5183,81 @@ async function handleSkillsAction(act, id, v) {
     }
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Inbuilt browser launcher (native WebView overlay in the standalone APK)
+// ---------------------------------------------------------------------------
+const BROWSER_BOOKMARKS = [
+  ['🧠', 'Ollama', 'https://ollama.com'],
+  ['📖', 'Ollama Docs', 'https://docs.ollama.com'],
+  ['📱', 'Termux', 'https://play.google.com/store/search?q=Termux&c=apps'],
+  ['📲', 'PocketPal AI', 'https://play.google.com/store/search?q=PocketPal%20AI&c=apps'],
+  ['🔍', 'Google', 'https://www.google.com'],
+  ['▶️', 'YouTube', 'https://www.youtube.com'],
+  ['🐙', 'GitHub', 'https://github.com'],
+  ['✨', 'ChatGPT', 'https://chatgpt.com'],
+  ['🤖', 'Gemini', 'https://gemini.google.com'],
+  ['📚', 'Wikipedia', 'https://en.wikipedia.org'],
+];
+
+function browserAvailable() {
+  try {
+    return !!(window.SarathiBrowser && typeof window.SarathiBrowser.open === 'function');
+  } catch (e) {
+    return false;
+  }
+}
+
+async function openInBrowser(url) {
+  const raw = String(url || '').trim();
+  if (browserAvailable()) {
+    try {
+      window.SarathiBrowser.open(raw);
+      return true;
+    } catch (e) {
+      /* fallback below */
+    }
+  }
+  if (!raw) return false;
+  const u = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : 'https://' + raw;
+  try {
+    const w = window.open(u, '_blank', 'noopener');
+    return !!w;
+  } catch (e) {
+    return false;
+  }
+}
+
+function browserViewHTML() {
+  const isOpen = !!(ui.browserState && ui.browserState.open);
+  return (
+    '<div class="ss-stack">' +
+      '<div class="ss-card ss-browser-hero">' +
+        '<div class="ss-browser-orb">🌐</div>' +
+        '<h2 class="ss-card-title" style="font-size:18px">' + esc(t('browser.heroTitle')) + '</h2>' +
+        '<p class="ss-muted" style="margin:6px 0 14px">' + esc(t('browser.heroSub')) + '</p>' +
+        '<div class="ss-browser-urlrow">' +
+          '<input class="ss-input" data-ui="browserUrl" type="url" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://ollama.com" value="' + esc(ui.browserUrl || '') + '" />' +
+          '<button class="ss-btn" data-act="browser-go">' + esc(t('browser.go')) + '</button>' +
+        '</div>' +
+        '<div class="ss-row" style="margin-top:10px">' +
+          '<button class="ss-btn sm tonal" data-act="browser-open" data-v="">' + esc(t('browser.start')) + '</button>' +
+          (isOpen ? '<button class="ss-btn sm outline" data-act="browser-close">' + esc(t('browser.close')) + '</button>' : '') +
+        '</div>' +
+        (browserAvailable() ? '' : '<p class="ss-note" style="margin-top:10px">' + esc(t('browser.previewNote')) + '</p>') +
+      '</div>' +
+      '<div class="ss-card">' +
+        '<h3 class="ss-card-title" style="margin-bottom:10px">' + esc(t('browser.bookmarks')) + '</h3>' +
+        '<div class="ss-bm-grid">' +
+          BROWSER_BOOKMARKS.map(([ico, name, u]) =>
+            '<button class="ss-bm" data-act="browser-open" data-v="' + esc(u) + '">' +
+              '<span class="ss-bm-ico">' + ico + '</span><span>' + esc(name) + '</span>' +
+            '</button>'
+          ).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="ss-card ss-note">' + esc(t('browser.tip')) + '</div>' +
+    '</div>'
+  );
 }

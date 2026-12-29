@@ -20,6 +20,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.ConsoleMessage;
 import android.webkit.ValueCallback;
+import android.webkit.WebView.WebViewTransport;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -42,6 +43,7 @@ public class MainActivity extends Activity {
     private static WeakReference<MainActivity> current;
 
     private WebView webView;
+    private BrowserView browser;
     private NativeBridge bridge;
     private ConnectivityManager.NetworkCallback netCallback;
     private boolean receiversOn = false;
@@ -84,8 +86,10 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setUserAgentString(s.getUserAgentString() + " SarathiStudio/1.0");
 
+        browser = new BrowserView(this, root);
         bridge = new NativeBridge(this, webView, this, false, null);
         webView.addJavascriptInterface(bridge, "SarathiNative");
+        webView.addJavascriptInterface(browser.new Bridge(), "SarathiBrowser");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -95,6 +99,27 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 return true;
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                try {
+                    final WebView popup = new WebView(MainActivity.this);
+                    popup.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest req) {
+                            if (browser != null && req.getUrl() != null) browser.open(req.getUrl().toString());
+                            popup.destroy();
+                            return true;
+                        }
+                    });
+                    WebViewTransport transport = (WebViewTransport) resultMsg.obj;
+                    transport.setWebView(popup);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
             }
         });
         webView.setWebViewClient(new WebViewClient() {
@@ -114,6 +139,11 @@ public class MainActivity extends Activity {
                 Uri u = request.getUrl();
                 if (u == null) return false;
                 if (AssetServer.HOST.equals(u.getHost())) return false;
+                String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.US);
+                if (("http".equals(scheme) || "https".equals(scheme)) && browser != null) {
+                    browser.open(u.toString());
+                    return true;
+                }
                 try {
                     Intent i = new Intent(Intent.ACTION_VIEW, u);
                     startActivity(i);
@@ -236,6 +266,10 @@ public class MainActivity extends Activity {
         }
     }
 
+    void emitBrowserState(JSONObject state) {
+        emitEvent("browser", state);
+    }
+
     void syncFromBackground() {
         if (webView == null) return;
         final JSONObject diff = StorageStore.takePageDiff();
@@ -320,6 +354,13 @@ public class MainActivity extends Activity {
             if (bridge != null) bridge.setBgListener(null);
         } catch (Exception ignored) {
         }
+        if (browser != null) {
+            try {
+                browser.destroy();
+            } catch (Exception ignored) {
+            }
+            browser = null;
+        }
         if (webView != null) {
             try {
                 webView.stopLoading();
@@ -341,6 +382,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (browser != null && browser.handleBack()) return;
         if (webView == null) {
             super.onBackPressed();
             return;
